@@ -1019,3 +1019,38 @@ Rebuilt the plugin system around one Plugin interface with five stages and two l
 ### Next Steps
 
 - push 待用户下令;候选队列:WASM artifact 签名、TLS 证书热加载/config-nacos(按部署场景二选一)
+
+
+## Session 32: 完成 WASM artifact 签名与供应链治理
+<!-- trellis-session: v=2 fp=5e2aa38688a3b013 -->
+
+**Date**: 2026-11-28
+**Task**: 完成 WASM artifact 签名与供应链治理
+**Branch**: `feat/wasm-artifact-signing`
+
+### Summary
+
+完成 11-27-wasm-artifact-signing:kind:wasm 的 config 新增 sha256(摘要 pin)/signature(HMAC-SHA256)/key_ref(签名密钥 env:/file: 引用)三个可选字段;发布期按固定顺序验证(读取 artifact → sha256 → signature → 编译),摘要失败不读密钥;两个比较均用 subtle 常时时间;验证失败拒绝发布(LKG 保持)并点名 plugins[].config.<field>,绝不引用 artifact/密钥字节或计算摘要。README 补 wasm 节文档。任务已归档。
+
+### Main Changes
+
+- nico-plugins:wasm.rs 拆出 wasm/verify.rs(107 行)承载 supply_chain 与 parse_hex;WasmConfig 三新字段;credentials::materialize_all 读签名密钥(原始字节,不 trim);wasm.rs 317 行
+- 测试:verify/tests.rs 11 条(匹配/篡改/错钥/摘要优先不读钥/key_ref 单独/hex 格式/SecretRef 形状/无字段全通过);http_wasm.rs 签名 E2E(合法签名服务+篡改摘要 reload 拒绝,LKG 保持);README wasm 节
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `2bf7b7b` | feat(plugins): verify the wasm artifact's digest and signature at publication |
+
+### Testing
+
+- [OK] 全量 workspace tests 91 suites 全 ok、fmt/clippy -D warnings、行预算无越界;http_canary 单次抖动重跑通过(既有记录)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 任务 B:TLS 证书热加载;push 待用户下令
