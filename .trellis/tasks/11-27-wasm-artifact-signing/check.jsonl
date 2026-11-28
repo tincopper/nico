@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/backend/index.md", "reason": "required validation commands and gates"}
+{"file": ".trellis/spec/backend/error-handling.md", "reason": "verify refusal messages never quote secrets or artifact bytes"}

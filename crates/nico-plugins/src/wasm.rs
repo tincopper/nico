@@ -16,6 +16,14 @@ use nico_http::{
 };
 use nico_wasm::{RequestFacts, ResponseFacts, WasmPlugin, WasmResources};
 
+mod verify;
+
+/// Reads the `kind: wasm` configuration of `spec`, for the verification tests.
+#[cfg(test)]
+pub(super) fn config_of(spec: &nico_core::PluginSpec) -> WasmConfig {
+    WasmConfig::from_spec(spec).expect("the test config parses")
+}
+
 use crate::rejection;
 
 /// The `kind` the registry answers to.
@@ -174,6 +182,7 @@ impl PluginFactory for WasmFactory {
                 format!("`plugins[].config.module` could not be read: {source}"),
             )
         })?;
+        verify::supply_chain(spec, &config, &artifact)?;
         let module = WasmPlugin::compile(&artifact, config.resources())
             .map_err(|error| PluginBuildError::new(spec.name(), error.to_string()))?;
         let rejection = Arc::new(
@@ -197,11 +206,17 @@ impl PluginFactory for WasmFactory {
 }
 
 /// The `kind: wasm` configuration: what the document declares beyond the plugin envelope.
-struct WasmConfig {
+pub(super) struct WasmConfig {
     module: PathBuf,
     refuse_status: u16,
     fuel: u64,
     memory_pages: u32,
+    /// The SHA-256 digest the artifact must hash to, as lowercase hex, when pinned.
+    pub(super) sha256: Option<String>,
+    /// The HMAC-SHA256 signature over the artifact, as lowercase hex, when signed.
+    pub(super) signature: Option<String>,
+    /// The credential reference the signature key is read from, required with `signature`.
+    pub(super) key_ref: Option<String>,
 }
 
 impl WasmConfig {
@@ -210,7 +225,7 @@ impl WasmConfig {
     /// # Errors
     /// Names the field at fault: a missing `module`, a non-mapping config, or a budget that is not
     /// a positive number.
-    fn from_spec(spec: &PluginSpec) -> Result<Self, PluginBuildError> {
+    pub(super) fn from_spec(spec: &PluginSpec) -> Result<Self, PluginBuildError> {
         let fail = |reason: String| PluginBuildError::new(spec.name(), reason);
         let object = spec
             .config()
@@ -265,6 +280,9 @@ impl WasmConfig {
             refuse_status,
             fuel,
             memory_pages,
+            sha256: string_field(object, "sha256")?,
+            signature: string_field(object, "signature")?,
+            key_ref: string_field(object, "key_ref")?,
         })
     }
 
@@ -274,4 +292,22 @@ impl WasmConfig {
             memory_pages: self.memory_pages,
         }
     }
+}
+
+/// Reads one optional string field from the config mapping.
+///
+/// # Errors
+/// Refuses a field written as anything but a string, naming the field.
+fn string_field(
+    object: &serde_norway::Mapping,
+    name: &str,
+) -> Result<Option<String>, PluginBuildError> {
+    object
+        .get(name)
+        .map(|value| {
+            value.as_str().map(|value| value.to_owned()).ok_or_else(|| {
+                PluginBuildError::new(KIND, format!("`plugins[].config.{name}` must be a string"))
+            })
+        })
+        .transpose()
 }

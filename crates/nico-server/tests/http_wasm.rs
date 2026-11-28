@@ -7,10 +7,19 @@
 //! drive the plugin outcomes, and a module that overruns its budget fails its request without
 //! failing the process.
 
+// The signing scenario writes its own test-only environment key; the restriction lint only
+// recognises the exemption at the crate level.
+#![expect(
+    unsafe_code,
+    reason = "the signing scenario writes a test-only env key"
+)]
+
 mod support;
 
-use std::net::SocketAddr;
+use std::{net::SocketAddr, sync::Arc};
 
+use hmac::{Hmac, Mac};
+use sha2::{Digest, Sha256};
 use support::{
     http::{
         RunningServer,
@@ -29,6 +38,22 @@ use support::{
 fn wasm_plugin(name: &str, module_path: &str, fuel: u64) -> String {
     format!(
         "  - name: {name}\n    kind: wasm\n    config:\n      module: \"{module_path}\"\n      refuse_status: 403\n      fuel: {fuel}\n"
+    )
+}
+
+/// The `kind: wasm` plugin entry with the supply-chain facts a signed artifact carries: the digest
+/// pin and the HMAC signature over the exact bytes the fixture compiles, keyed by the credential
+/// reference the scenario's environment answers.
+fn signed_wasm_plugin(
+    name: &str,
+    module_path: &str,
+    fuel: u64,
+    sha256: &str,
+    signature: &str,
+    key_ref: &str,
+) -> String {
+    format!(
+        "  - name: {name}\n    kind: wasm\n    config:\n      module: \"{module_path}\"\n      refuse_status: 403\n      fuel: {fuel}\n      sha256: \"{sha256}\"\n      signature: \"{signature}\"\n      key_ref: \"{key_ref}\"\n"
     )
 }
 
@@ -265,4 +290,95 @@ async fn two_wasm_instances_and_a_builtin_run_one_chain_in_document_order() {
         Some("plugin_refused"),
         "the refusal is the wasm kind's compiled presentation"
     );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_signed_artifact_loads_and_serves_and_a_tampered_one_refuses_the_publication() {
+    let directory = tempfile::TempDir::new().expect("temporary directory");
+    let port = free_port();
+    let origin = MockUpstream::start(Reply::Body {
+        body: b"wasm-signed".to_vec(),
+        chunk: usize::MAX,
+    })
+    .await;
+
+    // The fixture's compiled bytes, signed with the key the environment carries: the digest and
+    // the signature travel in the document, the key stays in the credential reference.
+    let artifact = wasm_fixtures::compiled(wasm_fixtures::REFUSE_WAT);
+    let module_path = directory.path().join("signed.wasm");
+    std::fs::write(&module_path, &artifact).expect("the fixture artifact writes");
+
+    let digest = {
+        let digest = Sha256::digest(&artifact);
+        digest
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    let signature = {
+        let mut mac = Hmac::<Sha256>::new_from_slice(b"e2e-signing-key")
+            .expect("the test key is an HMAC key");
+        mac.update(&artifact);
+        mac.finalize()
+            .into_bytes()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    // SAFETY: test-only; this scenario owns the variable it writes.
+    unsafe {
+        std::env::set_var("NICO_WASM_E2E_SIGNING_KEY", "e2e-signing-key");
+    }
+
+    let plugins = signed_wasm_plugin(
+        "waf",
+        &module_path.display().to_string(),
+        1_000_000,
+        &digest,
+        &signature,
+        "env:NICO_WASM_E2E_SIGNING_KEY",
+    );
+    let _bootstrap = write_bootstrap(directory.path(), port, false, 1, 1000);
+    let source = TestSource::with_document(&document_with(&plugins, "waf", &origin.address()));
+    let server = RunningServer::start_with_registry(
+        directory.path(),
+        Arc::clone(&source) as Arc<dyn nico_config::ConfigSource>,
+        nico_plugins::full_registry(),
+    )
+    .await;
+
+    // The signed artifact loads and serves: the plugin's refuse action is the compiled rejection.
+    let response = exchange(server.address(), &Request::get("/api/items", "a.test")).await;
+    assert_eq!(response.status(), 403);
+    assert_eq!(response.json_code().as_deref(), Some("plugin_refused"));
+
+    // The same document, one flipped byte in the pinned digest: the publication refuses, and the
+    // last known good generation keeps serving.
+    let tampered_digest = {
+        let mut bytes = digest.into_bytes();
+        let last = bytes.len() - 1;
+        bytes[last] = if bytes[last] == b'0' { b'1' } else { b'0' };
+        String::from_utf8(bytes).expect("the digest stays ASCII")
+    };
+    let plugins = signed_wasm_plugin(
+        "waf",
+        &module_path.display().to_string(),
+        1_000_000,
+        &tampered_digest,
+        &signature,
+        "env:NICO_WASM_E2E_SIGNING_KEY",
+    );
+    source.publish(&document_with(&plugins, "waf", &origin.address()));
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let response = exchange(server.address(), &Request::get("/api/items", "a.test")).await;
+    assert_eq!(
+        response.status(),
+        403,
+        "the tampered publication is refused and the LKG generation keeps serving"
+    );
+    assert_eq!(response.json_code().as_deref(), Some("plugin_refused"));
+    // SAFETY: test-only; the scenario owns the variable it removes.
+    unsafe {
+        std::env::remove_var("NICO_WASM_E2E_SIGNING_KEY");
+    }
 }

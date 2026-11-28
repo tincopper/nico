@@ -545,6 +545,36 @@ plugins:
   同样按原样匹配，不再剥 `Bearer`。
 - `keys` 不可为空；`name` 会成为请求身份与日志字段。
 
+### wasm
+
+`kind: wasm` 以发布期编译的 WASM artifact 运行第三方策略（需编译时开 `wasm` feature）。artifact
+可携带**供应链事实**：发布期先验后编，任何验证失败都拒绝发布（LKG 保持服务）。
+
+```yaml
+- name: waf
+  kind: wasm
+  config:
+    module: ./plugins/filter.wasm   # 必填；artifact 路径
+    sha256: 9f2c...                 # 可选；64 位小写 hex 摘要 pin
+    signature: 7b13...              # 可选；artifact 全字节的 HMAC-SHA256，64 位小写 hex
+    key_ref: env:WASM_SIGNING_KEY   # signature 存在时必填；env: / file: 引用
+    refuse_status: 403
+    fuel: 1000000
+    memory_pages: 16
+```
+
+- **验证顺序固定**：读取 artifact → 校验 `sha256` → 校验 `signature` → 编译。摘要不匹配时不再
+  读取签名密钥。
+- **`sha256`** 是摘要 pin：发布期对 artifact 字节计算 SHA-256 并与文档 pin 比较——文件被换掉、
+  传输被篡改，都在编译前被拦下。
+- **`signature` + `key_ref`** 是签名验证：HMAC-SHA256 以引用的密钥（原始字节，不 trim/不 decode）
+  对 artifact 全字节计算，`subtle` 常时时间比较。密钥是信任根：签发方持有它，部署方经引用交给
+  网关。
+- **验证失败拒绝发布**，错误点名 `plugins[].config.sha256` / `.signature` / `.key_ref`，绝不引用
+  artifact 字节、密钥字节或计算出的摘要。
+- 验证只在发布期一次：请求路径零新增开销（compile-once 模型不变）。
+- 两个字段都可选：不写即沿用 M1 行为（无验证）。`key_ref` 单独出现是配置错误。
+
 ### rate_limit
 
 令牌桶限流，桶表有界（LRU），跨 reload 保留。
