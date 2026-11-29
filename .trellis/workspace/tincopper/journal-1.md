@@ -1054,3 +1054,39 @@ Rebuilt the plugin system around one Plugin interface with five stages and two l
 ### Next Steps
 
 - 任务 B:TLS 证书热加载;push 待用户下令
+
+
+## Session 33: 完成 WASM artifact 签名与 TLS 证书热加载
+<!-- trellis-session: v=2 fp=1fe33f21b7848881 -->
+
+**Date**: 2026-11-29
+**Task**: 完成 WASM artifact 签名与 TLS 证书热加载
+**Branch**: `feat/tls-cert-hot-reload`
+
+### Summary
+
+目标两项任务全部交付。(1) 2bf7b7b WASM artifact 签名与供应链治理:plugins[].config 新增 sha256(摘要 pin)/signature(HMAC-SHA256)/key_ref(签名密钥引用),发布期按固定顺序验证(摘要先行,失败不读密钥),subtle 常时比较,任何失败拒绝发布(LKG 保持),错误绝不引用 artifact/密钥/摘要字节;wasm.rs 拆出 wasm/verify.rs;11 条单测 + E2E(合法签名 artifact 加载服务、篡改摘要后 LKG 保持服务)。(2) 93d3d3c TLS 证书热加载:tls 块可选 reload: true(数据面 listener 条目与 metrics 条目同语义,默认 false 字节兼容);StaticCertResolver 升级 DynamicCertResolver(ArcSwapOption 槽位,每次握手查询),CertReloader poll-and-digest(字节 digest 未变 NoChange、新有效身份 Swapped、读失败/不配对返回错误保留旧身份,下轮自动重试);nico-server 新 tls-cert-reload BackgroundService 1s tick 遍历启用身份;gateway_tls_cert_reload_total{listener,result} 指标与 info/warn 日志;E2E 证明 leaf A→leaf B 新握手呈新证书、中途写坏文件旧证书继续服务。两个任务均已归档。
+
+### Main Changes
+
+- WASM 签名:verify_supply_chain 固定顺序(sha256→signature)、parse_hex 拒大写/错长、key_ref 无 signature 拒绝、credential 物化复用;wasm.rs 311 + verify.rs 116;README 补 kind: wasm 节
+- TLS 热加载:DynamicCertResolver(ArcSwapOption)、CertReloader.poll-digest、reload: bool schema(listener+metrics,缺省 false,非 bool 拒绝)、tls-cert-reload service、metrics listener reloader 传递、README 示例/事实行/指标表
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `2bf7b7b` | feat(plugins): verify the wasm artifact's digest and signature at publication |
+| `93d3d3c` | feat(tls): hot-reload inbound certificate identities |
+
+### Testing
+
+- [OK] 全量 workspace tests 92 suites 全 ok(新增 wasm 签名 11 条 + tls reload E2E)、fmt/clippy -D warnings、rustdoc -D warnings(修 2 处失效链接)、cargo deny、feature 矩阵、行预算全绿
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- push 待用户下令;SNI 多证书/mTLS/证书链信任根热加载为明确排除项(独立任务)

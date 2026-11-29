@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 32
-- **Last Active**: 2026-11-28
+- **Total Sessions**: 33
+- **Last Active**: 2026-11-29
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~1056 | Active |
+| `journal-1.md` | ~1092 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 33 | 2026-11-29 | 完成 WASM artifact 签名与 TLS 证书热加载 | `2bf7b7b`, `93d3d3c` | `feat/tls-cert-hot-reload` |
 | 32 | 2026-11-28 | 完成 WASM artifact 签名与供应链治理 | `2bf7b7b` | `feat/wasm-artifact-signing` |
 | 31 | 2026-11-27 | 完成主动健康检查 E2E 补强 | `e93ebdf` | `feat/health-check-e2e` |
 | 30 | 2026-11-27 | 完成上游主动健康检查 | `f651f12` | `feat/active-health-check` |
