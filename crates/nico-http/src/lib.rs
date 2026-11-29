@@ -121,7 +121,9 @@ pub use error::{
     BodyFormat, BodyTemplate, HttpError, LlmRejection, LlmRejectionError, MAX_LITERAL_BYTES, Part,
     Rejection, RejectionError, Respond, escape_json_string,
 };
-pub use inbound::{InboundTls, ServerIdentityError, validate_server_identity};
+pub use inbound::{
+    CertReloader, InboundTls, ReloadOutcome, ServerIdentityError, validate_server_identity,
+};
 pub use plugin::{
     LogLevel, Outcome, Plugin, PluginBuildError, PluginChain, PluginContext, PluginEntry,
     PluginError, PluginFactory, PluginInfo, PluginPhase, PluginPhases, PluginRegistry,
@@ -143,7 +145,10 @@ pub use quota::{
 };
 pub use route::match_route;
 pub use server_settings::{ServerSettings, ServerSettingsError};
-pub use service::{ListenerAlpn, ServiceBuildError, listener_tls, server_conf, service};
+pub use service::{
+    ListenerAlpn, ServiceBuildError, listener_tls, listener_tls_with_reload, server_conf, service,
+    service_with_reloaders,
+};
 pub use settings::{HttpSettings, HttpSettingsError, Listener, validate_listen};
 pub use state::{
     BufferedRoutes, HttpState, HttpStateHandle, PublishedChains, ResponseRewrites, RouteChains,

@@ -13,15 +13,17 @@
 use std::{
     fmt, fs, io,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
+use arc_swap::ArcSwap;
 use rustls::{
     ServerConfig,
     pki_types::{CertificateDer, PrivateKeyDer},
     server::ResolvesServerCert,
     sign::CertifiedKey,
 };
+use sha2::{Digest as _, Sha256};
 
 /// Where a TLS listener's certificate chain and private key live.
 ///
@@ -32,16 +34,28 @@ use rustls::{
 pub struct InboundTls {
     cert_file: PathBuf,
     key_file: PathBuf,
+    /// Whether the deployment asked for this identity's files to be watched and swapped at
+    /// runtime. `false` is the standing behaviour: the bytes are read once and never again.
+    reload: bool,
 }
 
 impl InboundTls {
-    /// Wraps the two paths a bootstrap file wrote.
+    /// Wraps the two paths a bootstrap file wrote, with hot reload disabled.
     #[must_use]
     pub fn from_bootstrap(cert_file: PathBuf, key_file: PathBuf) -> Self {
         Self {
             cert_file,
             key_file,
+            reload: false,
         }
+    }
+
+    /// Marks this identity's files as watched: the reloader re-reads them and swaps the listener's
+    /// certificate when a new valid pair appears. Opt-in — `false` keeps the bytes startup-only.
+    #[must_use]
+    pub fn with_reload(mut self, reload: bool) -> Self {
+        self.reload = reload;
+        self
     }
 
     /// Returns the certificate-chain path.
@@ -54,6 +68,12 @@ impl InboundTls {
     #[must_use]
     pub fn key_file(&self) -> &Path {
         &self.key_file
+    }
+
+    /// Returns whether this identity's files are watched for changes.
+    #[must_use]
+    pub const fn reloads(&self) -> bool {
+        self.reload
     }
 }
 
@@ -194,25 +214,168 @@ pub(crate) enum IdentityReadError {
     },
 }
 
-/// One certificate resolver for the lifetime of the listener.
+/// The certificate resolver of one TLS listener, over a swappable identity.
 ///
-/// The resolver returns the one identity the process was configured with, ignoring SNI. A future
-/// multi-certificate feature replaces this value, not the listener plumbing.
+/// Every handshake queries the current slot — rustls resolves per handshake, so a swap is visible
+/// to new connections the instant it lands and leaves established connections untouched. A listener
+/// whose document disabled reload simply never has its slot swapped.
 #[derive(Debug)]
-pub(crate) struct StaticCertResolver {
-    key: Arc<CertifiedKey>,
+pub struct DynamicCertResolver {
+    key: ArcSwap<CertifiedKey>,
 }
 
-impl StaticCertResolver {
-    /// Wraps the one identity this listener presents.
+impl DynamicCertResolver {
+    /// Wraps the identity this listener starts with.
     pub(crate) fn new(key: Arc<CertifiedKey>) -> Self {
-        Self { key }
+        Self {
+            key: ArcSwap::new(Arc::clone(&key)),
+        }
+    }
+
+    /// Replaces the identity every future handshake is answered with.
+    pub(crate) fn swap(&self, key: Arc<CertifiedKey>) {
+        self.key.store(Arc::clone(&key));
     }
 }
 
-impl ResolvesServerCert for StaticCertResolver {
+impl ResolvesServerCert for DynamicCertResolver {
     fn resolve(&self, _client_hello: rustls::server::ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
-        Some(Arc::clone(&self.key))
+        Some(self.key.load_full())
+    }
+}
+
+/// What one reloader pass did about the identity it watches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReloadOutcome {
+    /// The identity files hold the bytes this process already serves.
+    NoChange,
+    /// The files hold a new valid identity: it has been swapped in for future handshakes.
+    Swapped,
+}
+
+impl ReloadOutcome {
+    /// The `result` value the reload metric carries.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NoChange => "unchanged",
+            Self::Swapped => "swapped",
+        }
+    }
+}
+
+/// Watches one TLS identity's two files and swaps the listener's certificate when a new valid
+/// pair appears.
+///
+/// The watch is **poll-and-digest**: each pass reads both files, hashes the bytes, and only when
+/// the pair's digest changed does it validate and swap. Certificates change rarely and are written
+/// atomically (rename) by the tools that rotate them, so a poll finds every real change without a
+/// second file-watch stack. A pass whose files fail to read or validate keeps the previous identity
+/// serving and returns that failure as the pass's [`Err`]; the next pass retries on its own.
+#[derive(Debug)]
+pub struct CertReloader {
+    identity: InboundTls,
+    pub(super) resolver: Arc<DynamicCertResolver>,
+    /// The digest of the bytes the last pass saw, so a poll over unchanged files costs a read and
+    /// a hash and nothing else.
+    seen: Mutex<Option<[u8; 32]>>,
+}
+
+impl CertReloader {
+    /// Builds a reloader for one identity over one listener's resolver.
+    ///
+    /// The identity's files were already read and paired when the listener was built, so the
+    /// initial digest is primed from those same bytes the caller passes in.
+    #[must_use]
+    pub fn new(
+        identity: InboundTls,
+        resolver: Arc<DynamicCertResolver>,
+        primed_cert: &[u8],
+        primed_key: &[u8],
+    ) -> Self {
+        let mut hasher = Sha256::new();
+        hasher.update(primed_cert);
+        hasher.update(primed_key);
+        Self {
+            identity,
+            resolver,
+            seen: Mutex::new(Some(hasher.finalize().into())),
+        }
+    }
+
+    /// The identity this reloader watches.
+    #[must_use]
+    pub fn identity(&self) -> &InboundTls {
+        &self.identity
+    }
+
+    /// Runs one watch pass: re-read, compare, and swap when a new valid pair appears.
+    ///
+    /// # Errors
+    /// Returns the failure that made this pass keep the previous identity (a read error or an
+    /// identity error), so the caller can log it; the listener keeps serving either way.
+    pub fn reload(&self) -> Result<ReloadOutcome, ReloadFailure> {
+        let (certificate, key) = read_identity(&self.identity)?;
+        let mut hasher = Sha256::new();
+        hasher.update(&certificate);
+        hasher.update(&key);
+        let digest: [u8; 32] = hasher.finalize().into();
+        if self.locked_seen() == Some(digest) {
+            return Ok(ReloadOutcome::NoChange);
+        }
+        match certified_key(&certificate, &key) {
+            Ok(certified) => {
+                self.resolver.swap(certified);
+                *self
+                    .seen
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(digest);
+                Ok(ReloadOutcome::Swapped)
+            }
+            Err(source) => Err(ReloadFailure {
+                field: source.field(),
+                source: Box::new(source),
+            }),
+        }
+    }
+
+    /// Reads the last-seen digest, recovering a poisoned lock (a poisoned guard still describes
+    /// the last complete pass).
+    fn locked_seen(&self) -> Option<[u8; 32]> {
+        match self.seen.lock() {
+            Ok(guard) => *guard,
+            Err(poisoned) => *poisoned.into_inner(),
+        }
+    }
+}
+
+/// Why one watch pass kept the previous identity.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+#[error("`{field}`: {source}")]
+pub struct ReloadFailure {
+    /// The identity file this failure belongs to: `cert_file` or `key_file`.
+    pub field: &'static str,
+    /// The underlying failure, typed so the caller can classify without re-parsing text.
+    #[source]
+    pub source: Box<ServerIdentityError>,
+}
+
+impl From<IdentityReadError> for ReloadFailure {
+    fn from(error: IdentityReadError) -> Self {
+        let field = match error {
+            IdentityReadError::Certificate { .. } => "cert_file",
+            IdentityReadError::Key { .. } => "key_file",
+        };
+        Self {
+            field,
+            source: Box::new(match error {
+                IdentityReadError::Certificate { source } => {
+                    ServerIdentityError::CertificatePem { source }
+                }
+                IdentityReadError::Key { source } => ServerIdentityError::KeyPem { source },
+            }),
+        }
     }
 }
 

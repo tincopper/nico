@@ -30,6 +30,9 @@ metrics.workspace = true
 # 0.23 with `ring`, whose build script needs a C compiler (see `CONTRIBUTING.md`); no cmake, no
 # ninja, and no second HTTP stack.
 pingora = { workspace = true, features = ["proxy", "rustls"] }
+# The digest a certificate reloader uses to skip poll passes over unchanged identity files; the
+# same crate the JWT verifier uses, so the workspace holds one implementation.
+sha2.workspace = true
 # The same parser pingora itself uses to turn `tls.ca_file` into a trust store. A bundle is refused
 # at startup by running the *identical* parse (see `upstream/tls/policy.rs`), so a file pingora
 # would `unwrap()` on can never reach it.

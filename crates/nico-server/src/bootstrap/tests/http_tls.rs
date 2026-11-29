@@ -285,3 +285,50 @@ fn an_unknown_field_inside_a_listeners_tls_block_is_rejected() {
         "expected Parse, got {error:?}"
     );
 }
+
+#[test]
+fn a_reload_field_reaches_the_identity() {
+    let entries = listener(
+        "127.0.0.1:8443",
+        &format!("{}        reload: true\n", fixture_identity()),
+    );
+
+    let bootstrap = launched(&entries).expect("reload true is a valid field");
+
+    let Listener::Tls { tls, .. } = &bootstrap.http().listeners()[0] else {
+        panic!("the entry is a TLS listener");
+    };
+    assert!(
+        tls.reloads(),
+        "the document asked for this identity's files to be watched"
+    );
+}
+
+#[test]
+fn reload_defaults_to_false() {
+    let entries = listener("127.0.0.1:8443", &fixture_identity());
+
+    let bootstrap = launched(&entries).expect("the plain identity is valid");
+
+    let Listener::Tls { tls, .. } = &bootstrap.http().listeners()[0] else {
+        panic!("the entry is a TLS listener");
+    };
+    assert!(
+        !tls.reloads(),
+        "an omitted reload keeps the standing startup-only behaviour"
+    );
+}
+
+#[test]
+fn a_non_bool_reload_is_rejected() {
+    let entries = listener(
+        "127.0.0.1:8443",
+        &format!("{}        reload: yes-please\n", fixture_identity()),
+    );
+
+    let error = launched(&entries).expect_err("a non-bool reload is a schema error");
+    assert!(
+        matches!(error, BootstrapError::Parse { .. }),
+        "got {error:?}"
+    );
+}

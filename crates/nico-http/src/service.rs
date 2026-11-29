@@ -27,10 +27,12 @@ use pingora::{
     server::configuration::ServerConf,
     services::listening::Service,
 };
+use rustls::server::ResolvesServerCert;
 
 use crate::{
     inbound::{
-        InboundTls, StaticCertResolver, certified_key, read_identity, validate_server_identity,
+        CertReloader, DynamicCertResolver, InboundTls, certified_key, read_identity,
+        validate_server_identity,
     },
     proxy::HttpApp,
     server_settings::ServerSettings,
@@ -104,6 +106,40 @@ pub fn service(
     state: Arc<HttpStateHandle>,
     settings: &HttpSettings,
 ) -> Result<Service<HttpProxy<HttpApp, ()>>, ServiceBuildError> {
+    service_with_reloaders(conf, state, settings).map(|(service, _reloaders)| service)
+}
+
+/// Builds the proxy service **and** the reloaders of every TLS listener whose identity the
+/// document marked hot-reloadable.
+///
+/// Each reloader pairs the listener's listen address (the name logs and metrics carry) with the
+/// [`CertReloader`] that swaps its identity; the caller that registered these listeners is the
+/// caller that owns the reload loop. An empty list means no listener opted in — the standing
+/// deployment — and no reload loop has anything to watch.
+///
+/// # Errors
+/// The same failures [`service`] reports.
+/// The proxy service plus the reloaders of every hot-reloadable TLS listener.
+///
+/// Each reloader pairs the listener's listen address with the handle that swaps its identity;
+/// an empty list means no listener opted in.
+pub type ServiceWithReloaders = (Service<HttpProxy<HttpApp, ()>>, Vec<(String, CertReloader)>);
+
+/// Builds the proxy service **and** the reloaders of every TLS listener whose identity the
+/// document marked hot-reloadable.
+///
+/// Each reloader pairs the listener's listen address (the name logs and metrics carry) with the
+/// [`CertReloader`] that swaps its identity; the caller that registered these listeners is the
+/// caller that owns the reload loop. [`service`] is this build without the reloaders.
+///
+/// # Errors
+/// Returns [`ServiceBuildError`] when a listener's TLS identity cannot be read or validated, or
+/// when Pingora rejects the TLS settings. A failed build leaves the process unstarted.
+pub fn service_with_reloaders(
+    conf: &Arc<ServerConf>,
+    state: Arc<HttpStateHandle>,
+    settings: &HttpSettings,
+) -> Result<ServiceWithReloaders, ServiceBuildError> {
     // `HttpServerOptions` is non-exhaustive, so it is defaulted first and then narrowed: `h2c` is
     // the one option this build decides, and `ProxyServiceBuilder` is the only path that can set
     // it at all (`http_proxy_service()` cannot). It applies to the plaintext listeners; a TLS
@@ -117,16 +153,21 @@ pub fn service(
     .server_options(options)
     .build();
 
+    let mut reloaders = Vec::new();
     for listener in settings.listeners() {
         match listener {
             Listener::Plain { listen } => service.add_tcp(listen),
             Listener::Tls { listen, tls } => {
-                let tls = listener_tls(tls, ListenerAlpn::Http2Or1)?;
-                service.add_tls_with_settings(listen, None, tls);
+                let (tls_settings, reloader) =
+                    listener_tls_with_reload(tls, ListenerAlpn::Http2Or1)?;
+                if tls.reloads() {
+                    reloaders.push((listen.clone(), reloader));
+                }
+                service.add_tls_with_settings(listen, None, tls_settings);
             }
         }
     }
-    Ok(service)
+    Ok((service, reloaders))
 }
 
 /// Why a service with a configured listener could not be built.
@@ -207,6 +248,24 @@ pub fn listener_tls(
     identity: &InboundTls,
     alpn: ListenerAlpn,
 ) -> Result<TlsSettings, ServiceBuildError> {
+    listener_tls_with_reload(identity, alpn).map(|(settings, _reloader)| settings)
+}
+
+/// Builds the TLS settings of one listener **and** the reloader that swaps its identity at
+/// runtime, when the document enabled hot reload for it.
+///
+/// The reloader is returned alongside the settings because the two are one assembly: the settings
+/// hold the resolver the reloader swaps, and only the caller that registered the listener can
+/// hand the reloader to the service that watches its files. A listener whose document disabled
+/// reload still gets a reloader back — it simply never swaps, and the caller that checks
+/// [`InboundTls::reloads`] decides whether to watch it.
+///
+/// # Errors
+/// The same failures [`listener_tls`] reports.
+pub fn listener_tls_with_reload(
+    identity: &InboundTls,
+    alpn: ListenerAlpn,
+) -> Result<(TlsSettings, CertReloader), ServiceBuildError> {
     let (certificate, key) = read_identity(identity).map_err(|error| match error {
         crate::inbound::IdentityReadError::Certificate { source } => {
             ServiceBuildError::CertificateRead { source }
@@ -226,14 +285,16 @@ pub fn listener_tls(
         .key_file()
         .to_str()
         .ok_or(ServiceBuildError::Path)?;
+    let resolver = Arc::new(DynamicCertResolver::new(Arc::clone(&certified)));
     let mut settings = TlsSettings::intermediate(cert_path, key_path)
         .map_err(|source| ServiceBuildError::Tls { source: *source })?;
-    settings.set_cert_resolver(Arc::new(StaticCertResolver::new(certified)));
+    settings.set_cert_resolver(Arc::clone(&resolver) as Arc<dyn ResolvesServerCert>);
     match alpn {
         ListenerAlpn::Http1 => settings.set_alpn(ALPN::H1),
         ListenerAlpn::Http2Or1 => settings.enable_h2(),
     }
-    Ok(settings)
+    let reloader = CertReloader::new(identity.clone(), resolver, &certificate, &key);
+    Ok((settings, reloader))
 }
 
 /// Rounds a configured window in milliseconds up to whole seconds and never down to zero.

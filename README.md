@@ -158,11 +158,12 @@ http:                    # 必填；一个条目 = 一个 listener
   h2c: false             # 是否在明文 listener 上接受明文 HTTP/2
   listeners:
     - listen: 0.0.0.0:8080
-    # 带 `tls` 块的条目是 TLS listener（单证书、启动期加载）。
+    # 带 `tls` 块的条目是 TLS listener（单证书、启动期加载；reload: true 开启证书热加载）。
     # - listen: 0.0.0.0:8443
     #   tls:
     #     cert_file: /etc/nico/tls/fullchain.pem
     #     key_file: /etc/nico/tls/key.pem
+    #     # reload: true          # 可选；文件变更且新身份可用时原子换装，缺省 false
 
 proxy:                   # 可选；省略整段 = 使用平台证书库
   tls:
@@ -195,8 +196,8 @@ quota_store:             # 可选；省略整段 = token 预算表留在进程�
 - `http` 段**必填**：缺席即启动失败，而不是退化成默认的 8080。`listeners` 至少一条，端口不能为 0，
   地址解析后两两不同；写出来的值在启动时校验，不会被默认值吞掉。
 - `http.listeners[]` 的一个条目就是一个 listener：带 `tls` 块的条目终止 TLS（证书/私钥启动时读取
-  并配对，坏文件拒绝启动；TLS 1.2/1.3、ALPN `h2`/`http/1.1`；变更需要重启，不做热加载），不带的条目
-  只服务明文。两种条目可以在同一份配置里并存（TLS-only、纯明文、明文+TLS 都由同一张 schema 表达），
+  并配对，坏文件拒绝启动；TLS 1.2/1.3、ALPN `h2`/`http/1.1`；`tls.reload: true` 开启证书热加载——
+  文件变更且新身份可用时原子换装，验证失败保持旧身份并告警），不带的条目只服务明文。两种条目可以在同一份配置里并存（TLS-only、纯明文、明文+TLS 都由同一张 schema 表达），
   每个连接报给上游的 `x-forwarded-proto` 由该连接自己的传输决定。
 - `tls` 块是**本 listener 出示的身份**；`proxy.tls` 是**上游**握手的信任根，两个方向两个名字。
 - `http.h2c` 是段级事实：作用于全部明文条目。只有 TLS 条目时写 `h2c: true` 是启动错误 —— 一个
@@ -881,6 +882,7 @@ last-known-good 启动时也是 `true`，拿它做探针会把一个正在服务
 | `gateway_llm_tokens_total` | counter | `route_id`, `provider`, `model`, `kind` |
 | `quota_store_degraded_total` | counter | `policy` |
 | `gateway_upstream_probe_total` | counter | `upstream`, `endpoint`, `result` |
+| `gateway_tls_cert_reload_total` | counter | `listener`, `result` |
 
 两个 `gateway_upstream_*` 的标签取配置里的名字（upstream 名与 endpoint 名），所以基数随文档而定，
 不随请求增长。`gateway_upstream_ejected_total` 计的是**剔除事件**，不是状态：冷却后试探失败的成员
@@ -972,9 +974,10 @@ scripts/gates/       git hook 背后的检查
   故障转移）；解析结果不做 TTL 后台重解析，DNS 变更随下一次 reload 生效。LLM provider 的 `base_url`
   不展开——provider 目标仍是每请求首个解析地址。
 - **入站 TLS**：`http.listeners[]` 中带 `tls` 块的条目终止 TLS——单证书、启动期加载（TLS 1.2/1.3，
-  ALPN h2+h1），证书/私钥变更需重启；明文条目与 TLS 条目可以在同一份配置里并存（即 nginx
-  `listen 443 ssl` 的形状）。证书热加载/轮换、mTLS、SNI 多证书、同一端口上自动识别明文与 TLS
-  暂未实现；需要这些能力时仍在前面放代理。上游方向直接支持 `https`（见 `proxy.tls.ca_file`）。
+  ALPN h2+h1），明文条目与 TLS 条目可以在同一份配置里并存（即 nginx `listen 443 ssl` 的形状）。
+  `tls.reload: true` 开启证书热加载/轮换（文件变更原子换装，验证失败保持旧身份）；mTLS、SNI 多
+  证书、同一端口上自动识别明文与 TLS 暂未实现；需要这些能力时仍在前面放代理。上游方向直接支持
+  `https`（见 `proxy.tls.ca_file`）。
 
 从 nginx 迁移的逐项对照、会改变请求行为的写法和检查清单见
 [`docs/nginx-migration.md`](docs/nginx-migration.md)。

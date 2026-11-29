@@ -8,7 +8,9 @@
 use std::sync::Arc;
 
 use nico_core::SnapshotHandle;
-use nico_http::{HttpStateHandle, ListenerAlpn, ServiceBuildError, listener_tls};
+use nico_http::{
+    CertReloader, HttpStateHandle, ListenerAlpn, ServiceBuildError, listener_tls_with_reload,
+};
 use nico_metrics::Metrics;
 use pingora::{apps::http_app::HttpServer, services::listening::Service};
 
@@ -35,19 +37,23 @@ pub(crate) fn service(
     registry: Metrics,
     snapshot: Arc<SnapshotHandle>,
     state: Arc<HttpStateHandle>,
-) -> Result<Service<HttpServer<MetricsApp>>, ServiceBuildError> {
+) -> Result<(Service<HttpServer<MetricsApp>>, Option<CertReloader>), ServiceBuildError> {
     let app = HttpServer::new_app(MetricsApp {
         registry,
         snapshot,
         state,
     });
     let mut service = Service::new("metrics".to_string(), app);
+    let mut reloader = None;
     match settings.tls() {
         Some(identity) => {
-            let tls = listener_tls(identity, ListenerAlpn::Http1)?;
+            let (tls, identity_reloader) = listener_tls_with_reload(identity, ListenerAlpn::Http1)?;
+            if identity.reloads() {
+                reloader = Some(identity_reloader);
+            }
             service.add_tls_with_settings(settings.listen(), None, tls);
         }
         None => service.add_tcp(settings.listen()),
     }
-    Ok(service)
+    Ok((service, reloader))
 }

@@ -24,7 +24,8 @@ use async_trait::async_trait;
 use nico_config::{CacheStore, ConfigSource};
 use nico_core::SnapshotHandle;
 use nico_http::{
-    HttpStateHandle, PluginRegistry, ensure_usable, server_conf, service as http_service,
+    HttpStateHandle, PluginRegistry, ensure_usable, server_conf,
+    service_with_reloaders as http_service_with_reloaders,
 };
 use nico_plugins::{PluginRuntime, full_registry};
 use pingora::{
@@ -147,6 +148,7 @@ pub fn serve_with(
     // neither. Every field a running server reads comes from this replacement.
     server.configuration = server_conf(bootstrap.runtime(), settings.tls());
 
+    let mut tls_reloaders: Vec<(String, nico_http::CertReloader)> = Vec::new();
     if let Some(metrics_settings) = bootstrap.metrics() {
         let registry = match crate::metrics::assemble(metrics_settings) {
             Ok(registry) => registry,
@@ -159,13 +161,13 @@ pub fn serve_with(
                 return ExitCode::from(FAILURE_EXIT_CODE);
             }
         };
-        let metrics_service = match crate::metrics::service(
+        let (metrics_service, metrics_reloader) = match crate::metrics::service(
             metrics_settings,
             registry,
             Arc::clone(&snapshot),
             Arc::clone(&state),
         ) {
-            Ok(service) => service,
+            Ok(built) => built,
             Err(error) => {
                 // The same exit as a failed data-plane listener: a surface whose certificate cannot
                 // be read has nothing to serve, and starting without it would leave the operator
@@ -179,6 +181,9 @@ pub fn serve_with(
             }
         };
         server.add_service(metrics_service);
+        if let Some(reloader) = metrics_reloader {
+            tls_reloaders.push((metrics_settings.listen().to_owned(), reloader));
+        }
         tracing::info!(
             metrics.listen = metrics_settings.listen(),
             metrics.tls = metrics_settings.tls().is_some(),
@@ -216,8 +221,15 @@ pub fn serve_with(
         "upstream-health",
         crate::health_service::HealthService::new(Arc::clone(&state), shutdown.clone()),
     ));
-    let http_service = match http_service(&server.configuration, state, settings) {
-        Ok(service) => service,
+    // The data plane's TLS listeners may opt into hot reload: the service build hands back the
+    // reloaders of every listener whose identity the document marked, paired with the listener
+    // name the logs and metrics carry.
+    let (http_service, data_plane_reloaders) = match http_service_with_reloaders(
+        &server.configuration,
+        Arc::clone(&state),
+        settings,
+    ) {
+        Ok(built) => built,
         Err(error) => {
             tracing::error!(
                 error = %error,
@@ -227,7 +239,25 @@ pub fn serve_with(
             return ExitCode::from(FAILURE_EXIT_CODE);
         }
     };
+    tls_reloaders.extend(data_plane_reloaders);
     server.add_service(http_service);
+
+    // The certificate-reload loop, when any identity opted in: the service re-reads each watched
+    // identity once per tick and swaps the listener's resolver when a new valid pair appears. An
+    // empty list means nothing opted in, and the loop is not added at all.
+    if !tls_reloaders.is_empty() {
+        server.add_service(background_service(
+            "tls-cert-reload",
+            crate::tls_cert_reload::CertReloadService::new(
+                std::mem::take(&mut tls_reloaders),
+                shutdown.clone(),
+            ),
+        ));
+        tracing::info!(
+            listeners = tls_reloaders.len(),
+            "inbound TLS certificate hot reload enabled"
+        );
+    }
 
     server.bootstrap();
     server.run(run_args(shutdown));

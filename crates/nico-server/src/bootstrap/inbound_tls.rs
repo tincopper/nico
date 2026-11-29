@@ -26,6 +26,8 @@ use super::BootstrapError;
 pub(super) struct RawTlsIdentity {
     cert_file: Option<PathBuf>,
     key_file: Option<PathBuf>,
+    /// Opt-in hot reload: absent means the identity is read once at startup.
+    reload: Option<bool>,
 }
 
 /// Reads a `tls` key when it is present, including when its body is empty.
@@ -72,7 +74,8 @@ impl RawTlsIdentity {
                 format!("is not a usable TLS identity: {error}"),
             )
         })?;
-        Ok(InboundTls::from_bootstrap(cert_file, key_file))
+        Ok(InboundTls::from_bootstrap(cert_file, key_file)
+            .with_reload(self.reload.unwrap_or(false)))
     }
 }
 

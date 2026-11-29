@@ -118,3 +118,18 @@ fn tls_entry(port: u16, cert_file: &Path, key_file: &Path) -> String {
         key = key_file.display(),
     )
 }
+
+/// Writes a bootstrap whose one TLS listener watches its identity files: a file swap swaps the
+/// certificate for future handshakes without restarting the process.
+pub(crate) fn write_bootstrap_tls_reload(
+    directory: &Path,
+    port: u16,
+    cert_file: &Path,
+    key_file: &Path,
+) -> BootstrapConfig {
+    let listeners = format!(
+        "  listeners:\n{}\n        reload: true\n",
+        tls_entry(port, cert_file, key_file).trim_end_matches('\n')
+    );
+    write_and_load(directory, &render(directory, &listeners, ""))
+}

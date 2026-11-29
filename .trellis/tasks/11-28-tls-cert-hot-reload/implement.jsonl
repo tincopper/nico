@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/backend/index.md", "reason": "backend baseline gates, feature matrix, dependency checks"}
+{"file": ".trellis/spec/backend/pingora-guidelines.md", "reason": "Pingora TlsSettings/set_cert_resolver contracts pinned from 0.9.1 source"}

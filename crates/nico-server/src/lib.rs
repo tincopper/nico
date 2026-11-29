@@ -51,6 +51,7 @@ pub mod quota_build;
 pub mod reload;
 pub mod server;
 mod source_build;
+mod tls_cert_reload;
 
 pub use bootstrap::{BootstrapConfig, BootstrapError};
 #[cfg(feature = "llm")]

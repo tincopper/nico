@@ -1619,6 +1619,7 @@ dependencies = [
  "rustls",
  "rustls-native-certs",
  "rustls-pemfile",
+ "sha2",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
