@@ -96,6 +96,7 @@
 //! ```
 #![deny(missing_docs)]
 
+pub mod affinity;
 pub mod context;
 pub mod error;
 pub mod inbound;
@@ -116,6 +117,9 @@ pub(crate) mod upstream;
 #[cfg(test)]
 mod test_support;
 
+pub use affinity::{
+    AffinityKey, AffinityStoreError, AffinityTable, BoundMember, InProcessAffinityTable,
+};
 pub use context::{HttpContext, Identity};
 pub use error::{
     BodyFormat, BodyTemplate, HttpError, LlmRejection, LlmRejectionError, MAX_LITERAL_BYTES, Part,

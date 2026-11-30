@@ -67,7 +67,11 @@ fn a_provider_route_with_a_published_front_end_has_a_destination() {
     let snapshot = llm_snapshot();
     let mut ctx = llm_context(&snapshot, front_end(&calls));
 
-    let chosen = destination(&mut ctx).expect("the front-end resolved the provider");
+    let chosen = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("the test runtime starts")
+        .block_on(destination(&mut ctx))
+        .expect("the front-end resolved the provider");
 
     assert_eq!(
         chosen,

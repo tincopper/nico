@@ -180,6 +180,10 @@ pub(super) struct RawRoute {
     /// refused — a pool with no member is a route with no target, which the document already has its
     /// own error for.
     pub(super) providers: Option<Vec<RawPoolMember>>,
+    /// 会话粘性开关（provider pool 用）。Absent means false.
+    pub(super) providers_sticky: Option<bool>,
+    /// 粘性 TTL 覆盖（毫秒）。Absent means the global default (600s).
+    pub(super) providers_sticky_ttl_ms: Option<u32>,
     /// The upstream pool, when the route distributes across several upstreams.
     ///
     /// Mutually exclusive with `upstream`; absent means the single-target forms above. `Some([])` is
@@ -187,6 +191,10 @@ pub(super) struct RawRoute {
     /// a pool of upstreams is traffic-layer vocabulary, and a converting route's pools are
     /// provider pools.
     pub(super) upstreams: Option<Vec<RawUpstreamPoolMember>>,
+    /// 会话粘性开关（upstream pool 用）。Absent means false.
+    pub(super) upstream_sticky: Option<bool>,
+    /// 粘性 TTL 覆盖（毫秒）。Absent means the global default (600s).
+    pub(super) upstream_sticky_ttl_ms: Option<u32>,
     /// Whether the upstream response is buffered before it is written to the client. Absent means
     /// `true`, the shape nginx's `proxy_buffering` defaults to: the response is drained from the
     /// upstream as fast as it arrives, decoupling a slow client from the origin.

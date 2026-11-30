@@ -479,3 +479,5 @@ fn a_window_over_a_year_is_refused() {
         "expected LimitOutOfRange, got {error:?}"
     );
 }
+
+mod sticky;

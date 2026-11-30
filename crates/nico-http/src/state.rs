@@ -169,6 +169,8 @@ pub struct HttpStateHandle {
     /// The deployment's stated choice travels beside the store: the hook reads both from the same
     /// handle, so the policy can never describe a store other than the one serving the window.
     budget_policy: UnavailablePolicy,
+    /// The process-level affinity table, `None` when the deployment enabled no stickiness.
+    affinity: Option<Arc<dyn crate::affinity::AffinityTable>>,
 }
 
 impl Default for HttpStateHandle {
@@ -178,6 +180,7 @@ impl Default for HttpStateHandle {
             pools: UpstreamPools::default(),
             budgets: Arc::new(InProcessBudgetStore::new(DEFAULT_BUDGET_KEYS)),
             budget_policy: UnavailablePolicy::FailClosed,
+            affinity: None,
         }
     }
 }
@@ -209,7 +212,34 @@ impl HttpStateHandle {
             pools: UpstreamPools::default(),
             budgets,
             budget_policy,
+            affinity: None,
         })
+    }
+
+    /// Creates an empty handle whose token budgets live in `budgets` and whose sticky bindings
+    /// live in `affinity`.
+    ///
+    /// The multi-replica seam for both cross-cutting facts at once: the assembly builds the stores
+    /// the bootstrap selected and hands them here, once. A `None` affinity keeps the standing
+    /// no-stickiness path.
+    #[must_use]
+    pub fn with_stores(
+        budgets: Arc<dyn BudgetStore>,
+        budget_policy: UnavailablePolicy,
+        affinity: Option<Arc<dyn crate::affinity::AffinityTable>>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            current: ArcSwapOption::empty(),
+            pools: UpstreamPools::default(),
+            budgets,
+            budget_policy,
+            affinity,
+        })
+    }
+
+    /// Returns the affinity table, when the deployment enabled stickiness.
+    pub(crate) fn affinity_table(&self) -> Option<Arc<dyn crate::affinity::AffinityTable>> {
+        self.affinity.clone()
     }
 
     /// Returns the token-budget table every request and every reload share.

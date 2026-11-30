@@ -186,6 +186,14 @@ quota_store:             # 可选；省略整段 = token 预算表留在进程�
   #   endpoints: ["https://etcd-0.internal:2379"]
   #   tls: { ca_file: /etc/nico/etcd-ca.pem }
   #   auth: { user: nico, password_ref: env:ETCD_PASSWORD }
+
+session_store:          # 可选；省略整段 = 粘性表留在进程内（单副本默认）
+  type: etcd            # etcd | redis（需编译对应 feature）
+  key_prefix: nico/session
+  on_unavailable: fail-open   # 必填；粘性只支持 fail-open（fail-closed 是配置错误）
+  # endpoints: ["https://session-0.internal:2379"]
+  # tls: { ca_file: /etc/nico/etcd-ca.pem }
+  # auth: { user: nico, password_ref: env:ETCD_PASSWORD }
 ```
 
 要点：
@@ -434,6 +442,7 @@ upstreams:
 | 域名成员 | `address` 写域名时，**发布期解析一次**，每个解析地址都是独立成员（逐地址健康、least_conn 与 failover）；名字与权重被每个成员继承，流量份额 ∝ 地址数 × weight。解析失败、或展开结果与其它成员撞 `address:port`，都会拒绝发布（LKG 保持服务）。请求路径不做域名查询，DNS 变更随下一次 reload 生效 |
 | endpoint 不带 `scheme` | 一个 upstream 只有一种传输方式；混协议是两台不同的服务，写两条 upstream |
 | `weight: 0` 被拒绝 | 流量层没有“只兜底”的语义，0 权重等于永不选中但它看起来像个权重 |
+| 会话粘性 | 池上写 `upstream_sticky: true`（provider pool 用 `providers_sticky: true`）启用会话粘性：带认证身份的请求在 TTL 内绑定到上次服务它的成员（缺省 600s，`upstream_sticky_ttl_ms` 可覆盖，1..=86400000）。键是认证身份（tenant+subject），无身份回退调用方地址；绑定成员被剔除/不健康时不粘，走原策略。多副本部署写 `session_store` 节（etcd/redis）跨副本共享绑定；store 不可用固定 fail-open——请求正常服务但失去粘性，不引入新的 503。粘性不承诺跨副本强一致 |
 | 主动健康检查 | 写 `health_check` 即启用周期探测：每个成员按 `interval_ms` 探测（无真实流量时用 `no_traffic_interval_ms`），连续失败达到 `unhealthy_threshold` 将成员移出轮转，连续成功达到 `healthy_threshold` 恢复。成员初始为健康；探测用 upstream 的 `host` 作 `Host`/SNI，不带凭据、不经过插件链/限流/token budget、不进请求日志与请求指标。探测结果在 `gateway_upstream_probe_total{upstream, endpoint, result}`（result ∈ ok/connect/timeout/5xx/status_mismatch）中可见；状态变化有独立 warn/info 日志，与被动剔除的 `gateway_upstream_ejected_total` 互不混淆 |
 | 成员数上限 | `schema_bounds.max_endpoints`（默认 64），只约束单个 upstream |
 
@@ -883,6 +892,8 @@ last-known-good 启动时也是 `true`，拿它做探针会把一个正在服务
 | `quota_store_degraded_total` | counter | `policy` |
 | `gateway_upstream_probe_total` | counter | `upstream`, `endpoint`, `result` |
 | `gateway_tls_cert_reload_total` | counter | `listener`, `result` |
+| `gateway_session_affinity_total` | counter | `route`, `result` |
+| `session_store_degraded_total` | counter | — |
 
 两个 `gateway_upstream_*` 的标签取配置里的名字（upstream 名与 endpoint 名），所以基数随文档而定，
 不随请求增长。`gateway_upstream_ejected_total` 计的是**剔除事件**，不是状态：冷却后试探失败的成员

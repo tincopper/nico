@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/backend/index.md", "reason": "required validation commands and gates"}
+{"file": ".trellis/tasks/archive/2026-11/11-11-model-lb/prd.md", "reason": "verify the R9 gate semantics are honored"}

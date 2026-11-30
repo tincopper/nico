@@ -37,6 +37,7 @@ mod llm;
 mod member;
 mod plugins;
 mod proxy;
+mod stores;
 mod walk;
 
 use std::{
@@ -57,6 +58,7 @@ use self::{
     proxy::{ProxyHeaders, ResponseSpool},
 };
 use crate::{
+    affinity::AffinityTable,
     budget,
     error::HttpError,
     plugin::PluginChain,
@@ -80,6 +82,9 @@ pub struct HttpContext {
     token_budget: Option<nico_core::TokenBudget>,
     /// The process-level token-budget table, cloned from the state handle at `begin`.
     budgets: Option<Arc<dyn BudgetStore>>,
+    /// The process-level affinity table, cloned from the state handle at `begin`. `None` keeps
+    /// the standing no-affinity path.
+    affinity: Option<Arc<dyn AffinityTable>>,
     /// What this request is answered when that table's storage cannot confirm an admission.
     budget_policy: UnavailablePolicy,
     target: Option<RouteTarget>,
@@ -205,27 +210,6 @@ impl HttpContext {
     #[must_use]
     pub fn route_id(&self) -> Option<&str> {
         self.route_id.as_deref()
-    }
-
-    /// Records the process-level token-budget facts this request checks and charges against:
-    /// the table and the failure policy the deployment stated for it.
-    pub(crate) fn set_budget_store(
-        &mut self,
-        store: Arc<dyn BudgetStore>,
-        policy: UnavailablePolicy,
-    ) {
-        self.budgets = Some(store);
-        self.budget_policy = policy;
-    }
-
-    /// Returns the table this request charges, when the process has one.
-    pub(crate) fn budget_store(&self) -> Option<&dyn BudgetStore> {
-        self.budgets.as_deref()
-    }
-
-    /// Returns what this request is answered when the budget store cannot confirm an admission.
-    pub(crate) fn budget_policy(&self) -> UnavailablePolicy {
-        self.budget_policy
     }
 
     /// Returns the route's per-identity token budget, when it declares one.

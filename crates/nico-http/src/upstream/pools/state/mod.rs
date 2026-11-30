@@ -217,6 +217,44 @@ impl UpstreamState {
         }
     }
 
+    /// Reports whether the named member is a selectable candidate of this generation: present,
+    /// healthy, and not already tried this request.
+    pub(crate) fn member_selectable(
+        &self,
+        wanted: &crate::affinity::BoundMember,
+        now: Instant,
+    ) -> bool {
+        self.members.list().iter().any(|member| {
+            let id = member.state().id();
+            id.name() == wanted.name.as_ref()
+                && id.address().as_ref() == wanted.address.as_ref()
+                && id.port() == wanted.port
+                && member.state().available(self.ejection, now)
+        })
+    }
+
+    /// Selects exactly the named member, bypassing the strategy but not the admission gate.
+    ///
+    /// The caller has already checked selectability; a `None` here means the member left the
+    /// table between the check and the pick (a racing publication), which the caller answers the
+    /// same way as a miss.
+    pub(crate) fn select_bound(
+        &self,
+        wanted: &crate::affinity::BoundMember,
+        now: Instant,
+    ) -> Option<Selected> {
+        let index = self.members.list().iter().position(|member| {
+            let id = member.state().id();
+            id.name() == wanted.name.as_ref()
+                && id.address().as_ref() == wanted.address.as_ref()
+                && id.port() == wanted.port
+        })?;
+        if !self.members.list()[index].state().admit(self.ejection, now) {
+            return None;
+        }
+        Some(self.selected(index))
+    }
+
     /// Builds the value one admitted member produces: where to connect, and the count it holds.
     fn selected(&self, index: usize) -> Selected {
         let member = &self.members.list()[index];

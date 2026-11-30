@@ -20,7 +20,12 @@
 //! why [`Framing`] snapshots the two framing headers before the chains run and restores them
 //! afterwards: framing is the data plane's.
 
-use std::{io, net::IpAddr, sync::Arc, time::Instant};
+use std::{
+    io,
+    net::IpAddr,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use nico_core::RouteTarget;
 use pingora::{http::RequestHeader, proxy::Session};
@@ -29,7 +34,10 @@ use super::failure::abort;
 use crate::{
     context::{HttpContext, TrafficWalk},
     error::HttpError,
-    upstream::{Destination, pools::Selected},
+    upstream::{
+        Destination,
+        pools::{MemberId, Selected},
+    },
 };
 
 /// The two request headers that decide how the request body is framed.
@@ -138,7 +146,7 @@ pub(super) fn peer_ip(session: &Session) -> Option<IpAddr> {
 /// # Errors
 /// Returns the failure that explains why no destination exists. It is never a fallback: the request
 /// ends with the response the error maps to.
-pub(super) fn destination(ctx: &mut HttpContext) -> Result<Destination, HttpError> {
+pub(super) async fn destination(ctx: &mut HttpContext) -> Result<Destination, HttpError> {
     // A recorded destination is the peer this request connected to, and it belongs to the target it
     // addressed. An LLM round that moved to another chain member must not reuse it — the head would go
     // to the endpoint the request just failed on — so a converting route always re-resolves below and
@@ -160,7 +168,7 @@ pub(super) fn destination(ctx: &mut HttpContext) -> Result<Destination, HttpErro
 
     // Selected inside a shared borrow of the context, and recorded after it ends: the member's
     // in-flight count has to be held by the context the borrow came from.
-    let selected = select_member(ctx)?;
+    let selected = select_member(ctx).await?;
     let destination = selected.destination;
     ctx.hold_connection(selected.guard);
     Ok(destination)
@@ -174,7 +182,7 @@ pub(super) fn destination(ctx: &mut HttpContext) -> Result<Destination, HttpErro
 /// own pool, **once per request** — a retry round moves to another member of the same upstream, never
 /// re-draws the pool — and the upstream's member pool then picks the machine among the members this
 /// request has not already met.
-fn select_member(ctx: &mut HttpContext) -> Result<Selected, HttpError> {
+async fn select_member(ctx: &mut HttpContext) -> Result<Selected, HttpError> {
     let Some(target) = ctx.target() else {
         return Err(HttpError::NotReady);
     };
@@ -216,14 +224,107 @@ fn select_member(ctx: &mut HttpContext) -> Result<Selected, HttpError> {
         .map(|walk| walk.tried().to_vec())
         .unwrap_or_default();
     let client = ctx.client_ip();
+
+    // The sticky preference is a *preference*: a bound member is only taken when it is still a
+    // selectable candidate of this generation (healthy, not already tried this request). A miss,
+    // an expired binding or a store that cannot answer all fall through to the ordinary strategy
+    // choice — stickiness is an optimization, never a gate.
+    let mut sticky_lookup: Option<Option<crate::affinity::BoundMember>> = None;
+    let sticky_enabled = sticky_enabled(ctx);
+    if tried.is_empty()
+        && sticky_enabled
+        && let Some(table) = ctx.affinity_table()
+        && let Some(key) = crate::affinity::sticky_key(ctx)
+    {
+        let bound = table.lookup(&key).await;
+        match bound {
+            Ok(Some(member)) => {
+                let selectable = state.member_selectable(&member, now);
+                sticky_lookup = Some(Some(member.clone()));
+                if selectable {
+                    metrics::counter!(
+                        "gateway_session_affinity_total",
+                        "route" => ctx.route_id_handle().map(|id| metrics::SharedString::from(Arc::clone(id))).unwrap_or_default(),
+                        "result" => "hit",
+                    )
+                    .increment(1);
+                    if let Some(selected) = state.select_bound(&member, now) {
+                        let member_id = selected.guard.member_id().clone();
+                        note_walk(ctx, upstream.clone(), member_id);
+                        return Ok(selected);
+                    }
+                }
+                // The bound member is not selectable: the miss falls through to the strategy.
+                metrics::counter!(
+                    "gateway_session_affinity_total",
+                    "route" => ctx.route_id_handle().map(|id| metrics::SharedString::from(Arc::clone(id))).unwrap_or_default(),
+                    "result" => "miss",
+                )
+                .increment(1);
+            }
+            Ok(None) => {
+                sticky_lookup = Some(None);
+                metrics::counter!(
+                    "gateway_session_affinity_total",
+                    "route" => ctx.route_id_handle().map(|id| metrics::SharedString::from(Arc::clone(id))).unwrap_or_default(),
+                    "result" => "miss",
+                )
+                .increment(1);
+            }
+            Err(error) => {
+                // Fail-open: the preference is lost, the request proceeds unsticky.
+                tracing::warn!(
+                    route = ctx.route_id().unwrap_or_default(),
+                    error = %error,
+                    "the affinity store could not answer; serving unsticky"
+                );
+                metrics::counter!("session_store_degraded_total").increment(1);
+                sticky_lookup = Some(None);
+            }
+        }
+    }
+
     let selected = state
         .select_excluding(&tried, client, now)
         .ok_or_else(|| no_member(&upstream))?;
     let member = selected.guard.member_id().clone();
 
+    // A request that had no live binding records the member the strategy chose, so the next one
+    // (within the TTL) sticks to it. The write is best-effort: a store error costs the preference,
+    // never the request.
+    if let Some(slot) = sticky_lookup
+        && slot.is_none()
+        && let Some(table) = ctx.affinity_table()
+        && let Some(key) = crate::affinity::sticky_key(ctx)
+    {
+        let bound = crate::affinity::BoundMember {
+            name: Arc::clone(member.name_handle()),
+            address: Arc::clone(member.address_handle()),
+            port: member.port(),
+        };
+        let ttl = sticky_ttl(ctx);
+        let _ = ttl;
+        if let Err(error) = table.bind(&key, &bound, std::time::SystemTime::now()).await {
+            tracing::warn!(
+                route = ctx.route_id().unwrap_or_default(),
+                error = %error,
+                "the affinity bind could not be written; the next request will not stick"
+            );
+            metrics::counter!("session_store_degraded_total").increment(1);
+        }
+    }
+
     // The member this round selected joins the walk's tried set, and a request without a walk opens
     // one here: its first attempt is spent from this moment, which is what makes the route's budget
     // "including the first".
+    note_walk(ctx, upstream, member);
+    Ok(selected)
+}
+
+/// Records `member` as this request's tried set on its traffic walk, opening the walk when the
+/// request has none: its first attempt is spent from this moment, which is what makes the route's
+/// budget "including the first".
+fn note_walk(ctx: &mut HttpContext, upstream: Arc<str>, member: MemberId) {
     match ctx.traffic_walk_mut() {
         Some(walk) => walk.record_tried(member),
         None => {
@@ -232,7 +333,42 @@ fn select_member(ctx: &mut HttpContext) -> Result<Selected, HttpError> {
             ctx.begin_traffic_walk(walk);
         }
     }
-    Ok(selected)
+}
+
+/// The TTL one sticky binding lives for: the route's pool override when it wrote one, the global
+/// default otherwise.
+const DEFAULT_STICKY_TTL_MS: u32 = 600_000;
+
+/// Returns whether this request's route pool enables stickiness.
+fn sticky_enabled(ctx: &HttpContext) -> bool {
+    let Some(target) = ctx.target() else {
+        return false;
+    };
+    let RouteTarget::Upstream(name) = target else {
+        return false;
+    };
+    let Some(selection) = ctx.selection() else {
+        return false;
+    };
+    selection.route_pool(name).is_some_and(|pool| pool.sticky())
+}
+
+fn sticky_ttl(ctx: &HttpContext) -> Duration {
+    let Some(target) = ctx.target() else {
+        return Duration::from_millis(u64::from(DEFAULT_STICKY_TTL_MS));
+    };
+    let RouteTarget::Upstream(name) = target else {
+        return Duration::from_millis(u64::from(DEFAULT_STICKY_TTL_MS));
+    };
+    let Some(selection) = ctx.selection() else {
+        return Duration::from_millis(u64::from(DEFAULT_STICKY_TTL_MS));
+    };
+    let Some(pool_state) = selection.route_pool(name) else {
+        return Duration::from_millis(u64::from(DEFAULT_STICKY_TTL_MS));
+    };
+    Duration::from_millis(u64::from(
+        pool_state.sticky_ttl_ms().unwrap_or(DEFAULT_STICKY_TTL_MS),
+    ))
 }
 
 /// Builds the refusal for an upstream with nothing left to select.

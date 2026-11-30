@@ -69,7 +69,11 @@ fn started_on(upstreams: &str) -> (HttpContext, Instant) {
 /// production context dies with.
 fn select(ctx: &mut HttpContext) -> Destination {
     ctx.end_walk();
-    destination(ctx).expect("at least one member is available")
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("the test runtime starts")
+        .block_on(destination(ctx))
+        .expect("at least one member is available")
 }
 
 /// Selects `requests` times, returning the addresses reached.
@@ -123,7 +127,11 @@ fn an_upstream_with_every_member_ejected_is_refused_as_unreachable() {
         record_member_answer(&ctx, 503, now);
     }
 
-    let error = destination(&mut ctx).expect_err("no member may be contacted");
+    let error = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("the test runtime starts")
+        .block_on(destination(&mut ctx))
+        .expect_err("no member may be contacted");
 
     assert!(
         matches!(error, HttpError::UpstreamFailed { .. }),
@@ -172,7 +180,11 @@ fn a_route_that_selected_no_member_reports_nothing() {
 
     assert_eq!(ctx.upstream_endpoint(), None);
     assert!(
-        destination(&mut ctx).is_err(),
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("the test runtime starts")
+            .block_on(destination(&mut ctx))
+            .is_err(),
         "and this crate still refuses a provider target no filter resolved"
     );
 }

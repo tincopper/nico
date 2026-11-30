@@ -90,6 +90,11 @@ impl HttpApp {
         self.state.budget_policy()
     }
 
+    /// Returns the affinity table every request may bind through, when the process has one.
+    pub(crate) fn affinity_table(&self) -> Option<Arc<dyn crate::affinity::AffinityTable>> {
+        self.state.affinity_table()
+    }
+
     /// Renders `error` and tells Pingora the response is already written.
     ///
     /// A failed write means the client is gone; the request's log line already carries the outcome,

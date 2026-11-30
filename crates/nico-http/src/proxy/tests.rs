@@ -108,7 +108,11 @@ fn provider_snapshot() -> Arc<RuntimeSnapshot> {
 fn a_document_upstream_becomes_the_destination_the_route_names() {
     let (mut ctx, _now) = begin(ROUTE, "/api/items");
 
-    let destination = destination(&mut ctx).expect("the fixture upstream exists");
+    let destination = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("the test runtime starts")
+        .block_on(destination(&mut ctx))
+        .expect("the fixture upstream exists");
 
     assert_eq!(destination.host(), "127.0.0.1");
     assert_eq!(destination.port(), 8080);
@@ -123,7 +127,11 @@ fn a_destination_recorded_by_a_filter_wins_over_the_document() {
     ctx.set_destination(chosen.clone());
 
     assert_eq!(
-        destination(&mut ctx).expect("a recorded destination is used"),
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("the test runtime starts")
+            .block_on(destination(&mut ctx))
+            .expect("a recorded destination is used"),
         chosen,
         "a policy decision must not be replaced by the fallback it exists to replace"
     );
@@ -134,7 +142,11 @@ fn a_destination_recorded_by_a_filter_wins_over_the_document() {
 fn a_provider_target_no_filter_resolved_is_refused_rather_than_guessed() {
     let (mut ctx, _now) = started(provider_snapshot(), "/v1/chat/completions");
 
-    let error = destination(&mut ctx).expect_err("this crate does not know provider semantics");
+    let error = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("the test runtime starts")
+        .block_on(destination(&mut ctx))
+        .expect_err("this crate does not know provider semantics");
 
     assert!(
         matches!(&error, HttpError::ProviderNotConfigured { name } if name == "openai-primary"),
@@ -157,7 +169,11 @@ fn an_upstream_with_no_published_member_is_refused_rather_than_guessed() {
             .publish(&document_with("  []", "  []"), &ExpandedMembers::default()),
     );
 
-    let error = destination(&mut ctx).expect_err("nothing is available to select");
+    let error = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("the test runtime starts")
+        .block_on(destination(&mut ctx))
+        .expect_err("nothing is available to select");
 
     assert!(
         matches!(error, HttpError::UpstreamFailed { .. }),
@@ -170,7 +186,11 @@ fn an_upstream_with_no_published_member_is_refused_rather_than_guessed() {
 
 #[test]
 fn a_context_that_never_began_has_no_destination() {
-    let error = destination(&mut HttpContext::default()).expect_err("nothing is routable");
+    let error = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("the test runtime starts")
+        .block_on(destination(&mut HttpContext::default()))
+        .expect_err("nothing is routable");
 
     assert!(matches!(error, HttpError::NotReady));
 }
@@ -178,7 +198,9 @@ fn a_context_that_never_began_has_no_destination() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_matched_upstream_becomes_a_peer_with_the_remaining_budget() {
     let (mut ctx, now) = begin(ROUTE, "/api/items");
-    let destination = destination(&mut ctx).expect("the fixture upstream exists");
+    let destination = destination(&mut ctx)
+        .await
+        .expect("the fixture upstream exists");
     let budget = ctx.remaining(now).expect("the request has a budget");
 
     let peer = upstream::peer(&destination, budget, Some(budget))

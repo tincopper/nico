@@ -218,6 +218,35 @@ fn validate_model_map(map: &BTreeMap<String, String>) -> Result<(), DocumentErro
 }
 
 /// Checks every route and rejects a repeated `(host, path_prefix)` match combination.
+/// Inclusive upper bound for a pool's sticky TTL override, in milliseconds.
+///
+/// A day is longer than any session a caller holds meaningfully; beyond it the binding outlives
+/// the caller that made it.
+const MAX_STICKY_TTL_MS: u32 = 86_400_000;
+
+/// Checks a route pool's sticky TTL override, when the document wrote one.
+fn validate_sticky_ttl(route: &Route) -> Result<(), DocumentError> {
+    if let Some(pool) = route.upstream_pool()
+        && let Some(ttl) = pool.sticky_ttl_ms()
+        && !(1..=MAX_STICKY_TTL_MS).contains(&ttl)
+    {
+        return Err(DocumentError::LimitOutOfRange {
+            field: "routes[].upstream_sticky_ttl_ms",
+            value: u64::from(ttl),
+        });
+    }
+    if let Some(pool) = route.pool()
+        && let Some(ttl) = pool.sticky_ttl_ms()
+        && !(1..=MAX_STICKY_TTL_MS).contains(&ttl)
+    {
+        return Err(DocumentError::LimitOutOfRange {
+            field: "routes[].providers_sticky_ttl_ms",
+            value: u64::from(ttl),
+        });
+    }
+    Ok(())
+}
+
 fn validate_routes(routes: &[Route], request: RequestBounds) -> Result<(), DocumentError> {
     let mut matches: HashSet<(Option<String>, &str)> = HashSet::new();
 
@@ -228,6 +257,7 @@ fn validate_routes(routes: &[Route], request: RequestBounds) -> Result<(), Docum
         }
         validate_path_prefix(route.path_prefix())?;
         validate_rewrite_prefix(route.rewrite_prefix())?;
+        validate_sticky_ttl(route)?;
         validate_proxy_headers(route)?;
 
         if let Some(timeout_ms) = route.timeout_ms() {

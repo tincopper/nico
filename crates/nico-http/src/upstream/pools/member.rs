@@ -78,6 +78,11 @@ impl MemberId {
         &self.address
     }
 
+    /// Returns the address as a handle, so a metric or binding clones one `Arc`.
+    pub(crate) fn address_handle(&self) -> &Arc<str> {
+        &self.address
+    }
+
     /// Returns the member's port.
     pub(crate) const fn port(&self) -> u16 {
         self.port

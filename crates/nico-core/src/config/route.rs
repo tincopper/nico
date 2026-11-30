@@ -142,12 +142,38 @@ impl PoolMember {
 pub struct Pool {
     pub(super) members: Vec<PoolMember>,
     pub(super) strategy: PoolStrategy,
+    /// 会话粘性开关（缺省 false）：命中绑定的请求直选上次服务它的成员。
+    pub(super) sticky: bool,
+    /// 粘性 TTL 覆盖（毫秒）；`None` = 全局缺省 600s。
+    pub(super) sticky_ttl_ms: Option<u32>,
 }
 
 impl Pool {
+    /// Returns whether the pool sticks a request to its last-serving member.
+    #[must_use]
+    pub const fn sticky(&self) -> bool {
+        self.sticky
+    }
+
+    /// Returns the TTL override, when the document wrote one.
+    #[must_use]
+    pub const fn sticky_ttl_ms(&self) -> Option<u32> {
+        self.sticky_ttl_ms
+    }
+
     /// Builds a pool from values the parser has already validated.
-    pub(super) fn new(members: Vec<PoolMember>, strategy: PoolStrategy) -> Self {
-        Self { members, strategy }
+    pub(super) fn new(
+        members: Vec<PoolMember>,
+        strategy: PoolStrategy,
+        sticky: bool,
+        sticky_ttl_ms: Option<u32>,
+    ) -> Self {
+        Self {
+            members,
+            strategy,
+            sticky,
+            sticky_ttl_ms,
+        }
     }
 
     /// Returns the members, in document order.
@@ -203,12 +229,38 @@ impl UpstreamPoolMember {
 pub struct UpstreamPool {
     pub(super) members: Vec<UpstreamPoolMember>,
     pub(super) strategy: PoolStrategy,
+    /// 会话粘性开关（缺省 false）：命中绑定的请求直选上次服务它的成员。
+    pub(super) sticky: bool,
+    /// 粘性 TTL 覆盖（毫秒）；`None` = 全局缺省 600s。
+    pub(super) sticky_ttl_ms: Option<u32>,
 }
 
 impl UpstreamPool {
+    /// Returns whether the pool sticks a request to its last-serving member.
+    #[must_use]
+    pub const fn sticky(&self) -> bool {
+        self.sticky
+    }
+
+    /// Returns the TTL override, when the document wrote one.
+    #[must_use]
+    pub const fn sticky_ttl_ms(&self) -> Option<u32> {
+        self.sticky_ttl_ms
+    }
+
     /// Builds a pool from values the parser has already validated.
-    pub(super) fn new(members: Vec<UpstreamPoolMember>, strategy: PoolStrategy) -> Self {
-        Self { members, strategy }
+    pub(super) fn new(
+        members: Vec<UpstreamPoolMember>,
+        strategy: PoolStrategy,
+        sticky: bool,
+        sticky_ttl_ms: Option<u32>,
+    ) -> Self {
+        Self {
+            members,
+            strategy,
+            sticky,
+            sticky_ttl_ms,
+        }
     }
 
     /// Returns the members, in document order.

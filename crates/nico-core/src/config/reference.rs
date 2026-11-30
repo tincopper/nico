@@ -147,7 +147,11 @@ fn resolve(
         upstream,
         provider,
         providers: raw_pool,
+        providers_sticky,
+        providers_sticky_ttl_ms,
         upstreams: raw_upstream_pool,
+        upstream_sticky,
+        upstream_sticky_ttl_ms,
         rewrite_prefix: raw_rewrite,
         proxy_buffering,
         max_buffer_size: raw_max_buffer,
@@ -197,7 +201,14 @@ fn resolve(
         }
         (RouteTarget::Provider(name), None, None)
     } else if let Some(members) = raw_pool {
-        let pool = resolve_pool(id.as_str(), members, strategy, providers)?;
+        let pool = resolve_pool(
+            id.as_str(),
+            members,
+            strategy,
+            providers_sticky.unwrap_or(false),
+            providers_sticky_ttl_ms,
+            providers,
+        )?;
         // The route's single target is the pool's first member, so every rule that already asks
         // "is this route's target named again in its fallback chain" keeps its meaning for a
         // pooled route: the head of the chain is the head of the pool.
@@ -211,7 +222,14 @@ fn resolve(
         // The count check left this as the one naming form; `unwrap_or_default` only silences the
         // impossible `None`, and an empty list reaches `resolve_upstream_pool`'s own refusal.
         let members = raw_upstream_pool.unwrap_or_default();
-        let upstream_pool = resolve_upstream_pool(id.as_str(), members, strategy, upstreams)?;
+        let upstream_pool = resolve_upstream_pool(
+            id.as_str(),
+            members,
+            strategy,
+            upstream_sticky.unwrap_or(false),
+            upstream_sticky_ttl_ms,
+            upstreams,
+        )?;
         // The same first-member rule as a provider pool: the route's target is the pool's head, so
         // rules that read a target keep their meaning.
         let first = upstream_pool

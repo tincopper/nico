@@ -20,10 +20,26 @@ use super::{picker, state::UpstreamState};
 /// the same route keeps the rotation, and one that drops the route forgets it.
 pub(crate) struct RoutePoolState {
     strategy: PoolStrategy,
+    /// Whether this pool's requests stick to the member they were last served by.
+    sticky: bool,
+    /// The TTL override, when the document wrote one.
+    sticky_ttl_ms: Option<u32>,
     /// The upstream names in document order — the member set the strategy reads.
     members: Vec<Arc<str>>,
     weights: Vec<u16>,
     picker: Arc<dyn Picker>,
+}
+
+impl RoutePoolState {
+    /// Returns the TTL one sticky binding on this pool lives for.
+    pub(crate) fn sticky_ttl_ms(&self) -> Option<u32> {
+        self.sticky_ttl_ms
+    }
+
+    /// Returns whether this pool's requests stick to their last-serving member.
+    pub(crate) fn sticky(&self) -> bool {
+        self.sticky
+    }
 }
 
 impl fmt::Debug for RoutePoolState {
@@ -67,6 +83,8 @@ impl RoutePoolState {
             members,
             weights,
             picker,
+            sticky: pool.sticky(),
+            sticky_ttl_ms: pool.sticky_ttl_ms(),
         }
     }
 

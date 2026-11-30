@@ -26,6 +26,7 @@
 
 #![deny(missing_docs)]
 
+pub mod affinity;
 pub mod seam;
 
 #[cfg(feature = "fake")]

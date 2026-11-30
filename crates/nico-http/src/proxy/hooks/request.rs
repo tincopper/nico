@@ -66,6 +66,9 @@ pub(super) async fn request_filter(
     ctx.begin(state.snapshot(), session.req_header(), now);
     ctx.set_selection(state.selection());
     ctx.set_budget_store(app.budget_store(), app.budget_policy());
+    if let Some(affinity) = app.affinity_table() {
+        ctx.set_affinity_table(affinity);
+    }
     if let Some(address) = client_ip {
         ctx.set_client_ip(address);
     }
@@ -173,7 +176,7 @@ pub(super) async fn upstream_peer(
         return Err(abort(ctx, error));
     }
 
-    let chosen = destination(ctx).map_err(|error| abort(ctx, error))?;
+    let chosen = destination(ctx).await.map_err(|error| abort(ctx, error))?;
     let read_budget = Some(attempt_read_budget(ctx, budget));
     let peer = match crate::upstream::peer(&chosen, budget, read_budget).await {
         Ok(peer) => peer,

@@ -38,6 +38,7 @@ use nico_plugins::PluginRuntime;
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 
+pub mod affinity_build;
 pub mod bootstrap;
 mod health_service;
 /// The AI role's compilation surface: client codecs, provider adapters and credentials.

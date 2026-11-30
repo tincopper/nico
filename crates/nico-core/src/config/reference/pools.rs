@@ -19,6 +19,8 @@ pub(super) fn resolve_upstream_pool(
     route: &str,
     raw: Vec<RawUpstreamPoolMember>,
     strategy: Option<PoolStrategy>,
+    sticky: bool,
+    sticky_ttl_ms: Option<u32>,
     upstreams: &HashSet<&str>,
 ) -> Result<UpstreamPool, DocumentError> {
     if raw.is_empty() {
@@ -45,7 +47,12 @@ pub(super) fn resolve_upstream_pool(
         }
         members.push(UpstreamPoolMember::new(member.upstream, weight));
     }
-    Ok(UpstreamPool::new(members, strategy.unwrap_or_default()))
+    Ok(UpstreamPool::new(
+        members,
+        strategy.unwrap_or_default(),
+        sticky,
+        sticky_ttl_ms,
+    ))
 }
 
 /// Resolves one route's `providers` list into a pool.
@@ -53,6 +60,8 @@ pub(super) fn resolve_pool(
     route: &str,
     raw: Vec<RawPoolMember>,
     strategy: Option<PoolStrategy>,
+    sticky: bool,
+    sticky_ttl_ms: Option<u32>,
     providers: &HashSet<&str>,
 ) -> Result<Pool, DocumentError> {
     if raw.is_empty() {
@@ -78,5 +87,10 @@ pub(super) fn resolve_pool(
         }
         members.push(PoolMember::new(member.name, member.weight.unwrap_or(1)));
     }
-    Ok(Pool::new(members, strategy.unwrap_or_default()))
+    Ok(Pool::new(
+        members,
+        strategy.unwrap_or_default(),
+        sticky,
+        sticky_ttl_ms,
+    ))
 }

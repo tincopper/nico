@@ -109,27 +109,45 @@ pub fn serve_with(
     // the *synchronous* production assembly Pingora drives. One one-shot runtime here, before
     // Pingora's exists, is the same shape the config source's connect uses on its own thread: the
     // handshake is part of starting, not part of serving.
-    let (budget_store, unavailable_policy) = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(runtime) => match runtime.block_on(crate::quota_build::build_quota_store(bootstrap)) {
-            Ok(built) => built,
+    let (budget_store, unavailable_policy, affinity_table) =
+        match tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            Ok(runtime) => {
+                let build = async {
+                    let budget = crate::quota_build::build_quota_store(bootstrap).await;
+                    let affinity = crate::affinity_build::build_affinity_table(bootstrap).await;
+                    (budget, affinity)
+                };
+                match runtime.block_on(build) {
+                    (Ok((budget_store, policy)), Ok(affinity)) => {
+                        (budget_store, policy, Some(affinity))
+                    }
+                    (Err(error), _) => {
+                        tracing::error!(
+                            error = %error,
+                            "the budget store this bootstrap selects could not be built; \
+                             refusing to start instead of serving budgets from the wrong place"
+                        );
+                        return ExitCode::from(FAILURE_EXIT_CODE);
+                    }
+                    (_, Err(error)) => {
+                        tracing::error!(
+                            error = %error,
+                            "the affinity store this bootstrap selects could not be built; \
+                             refusing to start instead of serving stickiness from the wrong place"
+                        );
+                        return ExitCode::from(FAILURE_EXIT_CODE);
+                    }
+                }
+            }
             Err(error) => {
-                tracing::error!(
-                    error = %error,
-                    "the quota store this bootstrap selects could not be built; refusing \
-                     to start instead of serving budgets from the wrong place"
-                );
+                tracing::error!(error = %error, "the store runtime could not start");
                 return ExitCode::from(FAILURE_EXIT_CODE);
             }
-        },
-        Err(error) => {
-            tracing::error!(error = %error, "the quota store runtime could not start");
-            return ExitCode::from(FAILURE_EXIT_CODE);
-        }
-    };
-    let state = HttpStateHandle::with_budget_store(budget_store, unavailable_policy);
+        };
+    let state = HttpStateHandle::with_stores(budget_store, unavailable_policy, affinity_table);
     let snapshot = SnapshotHandle::new();
     // One plugin runtime for the process: the bucket tables inside it are runtime state, so a reload
     // that republishes the same quota must keep them rather than hand every caller a fresh one.

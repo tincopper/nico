@@ -44,12 +44,15 @@ mod metrics;
 mod proxy;
 mod quota_store;
 mod runtime;
+mod session_store;
 mod source;
 mod tls;
 
 pub use metrics::MetricsSettings;
 use quota_store::parse_quota_store;
 pub use quota_store::{QuotaEtcdAuth, QuotaEtcdTls, QuotaStoreSelection, UnavailablePolicy};
+use session_store::parse_session_store;
+pub use session_store::{SessionEtcdAuth, SessionEtcdTls, SessionStoreSelection};
 #[cfg(feature = "etcd")]
 pub(crate) use source::MAX_TLS_MATERIAL_BYTES;
 pub use source::SourceSelection;
@@ -72,6 +75,7 @@ pub struct BootstrapConfig {
     allow_bootstrap_cache: bool,
     schema_bounds: SchemaBounds,
     quota_store: QuotaStoreSelection,
+    session_store: SessionStoreSelection,
     runtime: ServerSettings,
     http: HttpSettings,
     metrics: Option<MetricsSettings>,
@@ -180,6 +184,19 @@ impl BootstrapConfig {
     /// and unreachable, because the in-process store cannot fail. A shared backend's policy is
     /// the one the section required.
     #[must_use]
+    /// Returns where the sticky bindings live.
+    ///
+    /// An omitted `session_store` section is [`SessionStoreSelection::Local`]; a written one names
+    /// the shared backend a multi-replica stickiness deployment selected.
+    pub const fn session_store(&self) -> &SessionStoreSelection {
+        &self.session_store
+    }
+
+    /// Returns the failure policy the budget store is served with.
+    ///
+    /// Local has no backend to be unavailable, so its policy is fail-closed by construction — and
+    /// unreachable, because the in-process store cannot fail.
+    #[must_use]
     pub const fn quota_policy(&self) -> UnavailablePolicy {
         match &self.quota_store {
             QuotaStoreSelection::Local => UnavailablePolicy::FailClosed,
@@ -279,6 +296,9 @@ struct RawBootstrap {
     // Optional: omitted means the standing in-process budget table. A written section is parsed
     // in two steps like `config_source`, so it is kept as a raw value here.
     quota_store: Option<Value>,
+    // Optional: omitted means the standing in-process affinity table (no stickiness across
+    // replicas). Same two-step parse as `quota_store`.
+    session_store: Option<Value>,
 }
 
 impl RawBootstrap {
@@ -318,6 +338,11 @@ impl RawBootstrap {
             None => QuotaStoreSelection::Local,
         };
 
+        let session_store = match &self.session_store {
+            Some(value) => parse_session_store(value.clone())?,
+            None => SessionStoreSelection::Local,
+        };
+
         Ok(BootstrapConfig {
             source: source.selection,
             source_max_bytes: source.max_bytes,
@@ -327,6 +352,7 @@ impl RawBootstrap {
             allow_bootstrap_cache: source.allow_bootstrap_cache,
             schema_bounds: source.schema_bounds,
             quota_store,
+            session_store,
             runtime,
             http,
             metrics,
