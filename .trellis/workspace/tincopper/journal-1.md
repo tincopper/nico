@@ -1090,3 +1090,40 @@ Rebuilt the plugin system around one Plugin interface with five stages and two l
 ### Next Steps
 
 - push 待用户下令;SNI 多证书/mTLS/证书链信任根热加载为明确排除项(独立任务)
+
+
+## Session 34: 完成会话粘性 M3
+<!-- trellis-session: v=2 fp=45cd889eaf15f484 -->
+
+**Date**: 2026-11-30
+**Task**: 完成会话粘性 M3
+**Branch**: `feat/session-affinity`
+
+### Summary
+
+完成 11-29-session-affinity:pool 级 sticky opt-in(upstream_sticky/providers_sticky + ttl 覆盖,1..=86400000 缺省 600s);affinity 域契约(AffinityTable async trait、BoundMember、sticky_key 认证身份优先→地址回退、domain-separated hash)独立于 BudgetStore;选择集成命中直选(受健康门约束)未命中走原策略后尽力 bind,失败请求不留亲缘;bootstrap session_store 独立配置节(per-type,on_unavailable 仅 fail-open——粘性是优化不是可用性边界,fail-closed 解析期拒绝);nico-quota-storage 新 affinity 模块(etcd/redis/fake);gateway_session_affinity_total 与 session_store_degraded_total 指标;跨 500 行拆分(context/stores、pool/sticky)。任务已归档。
+
+### Main Changes
+
+- nico-core:Pool/UpstreamPool sticky+sticky_ttl_ms 字段与访问器、semantic 校验、RawRoute 前缀字段;reference/tests/pool 545 行拆出 sticky.rs
+- nico-http:affinity/mod.rs+local.rs(契约+进程内 LRU/TTL)、context.rs 505 行拆出 stores.rs、destination/select_member async 化、member_selectable/select_bound、指标与 fail-open
+- nico-server:affinity_build.rs(选错即启动拒绝)、session_store.rs(per-type 解析,fail-closed 拒绝)、serve_with 与 quota 同一 runtime 构建
+- nico-quota-storage:affinity/{etcd,redis,fake} adapters(GET/PUT+记录 expiry、GET/SET EX Redis TTL)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `3c56e6a` | feat(routes): add session stickiness to pooled member selection |
+
+### Testing
+
+- [OK] 全量 workspace tests 92 suites 全 ok(新增 affinity 5 条+sticky schema 2 条)、fmt/clippy -D warnings、rustdoc/cargo deny、feature 矩阵、行预算全绿
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- push 待用户下令;跨副本强一致(CAS)与显式粘性头为后续可选参数
