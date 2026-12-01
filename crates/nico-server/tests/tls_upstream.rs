@@ -185,3 +185,91 @@ async fn a_verified_handshake_reaches_the_origin_and_a_mismatched_name_is_refuse
         "the record distinguishes a name mismatch from an untrusted chain: {line}"
     );
 }
+
+/// The origin half of a mutual-TLS exchange: the upstream requires a client certificate chaining to
+/// the fixture root, and the gateway presents the fixture client identity — because the document's
+/// upstream entry declared it.
+#[tokio::test(flavor = "current_thread")]
+async fn an_upstream_with_a_declared_client_identity_completes_a_mutual_tls_handshake() {
+    let directory = tempfile::TempDir::new().expect("temporary directory");
+    let port = free_port();
+    write_bootstrap(directory.path(), port, false, 1, 1000);
+
+    // The origin requires a client certificate signed by `test-root`; the fixture client identity is
+    // signed by that same root, so the gateway presenting it completes the handshake.
+    let origin = TlsOrigin::start_requiring_client_cert(
+        "localhost.pem",
+        "localhost.key",
+        "test-root.pem",
+        ANSWER,
+    )
+    .await;
+
+    let document = Resources::new()
+        .tls_upstream_with_client_cert(
+            "mutual",
+            "localhost",
+            origin.port(),
+            "client.pem",
+            "client.key",
+        )
+        .route(Route::new("mtls-ok", "/mtls-ok", "mutual"))
+        .render();
+    let source = TestSource::with_document(&document);
+    let server = RunningServer::start(directory.path(), source).await;
+
+    let response = exchange(server.address(), &Request::get("/mtls-ok", "mtls.test")).await;
+    assert_eq!(
+        response.status(),
+        200,
+        "a declared client identity must complete the mutual-TLS handshake, got {}: {}",
+        response.status(),
+        response.text()
+    );
+    assert_eq!(response.body(), ANSWER);
+    origin.wait_for_request(BUDGET).await;
+
+    let _code = server.cancel_and_join().await;
+}
+
+/// The negative half: the same origin, a gateway whose upstream declares **no** client identity.
+/// The handshake refusal surfaces to the caller as an unreachable peer — the same shape a refused
+/// name produces — and the origin records a handshake that never completed.
+#[tokio::test(flavor = "current_thread")]
+async fn an_upstream_without_an_identity_is_refused_by_a_mutual_tls_origin() {
+    let directory = tempfile::TempDir::new().expect("temporary directory");
+    let port = free_port();
+    write_bootstrap(directory.path(), port, false, 1, 1000);
+
+    let origin = TlsOrigin::start_requiring_client_cert(
+        "localhost.pem",
+        "localhost.key",
+        "test-root.pem",
+        ANSWER,
+    )
+    .await;
+
+    let document = Resources::new()
+        .tls_upstream("bare", "localhost", origin.port())
+        .route(Route::new("mtls-bare", "/mtls-bare", "bare"))
+        .render();
+    let source = TestSource::with_document(&document);
+    let server = RunningServer::start(directory.path(), source).await;
+
+    let response = exchange(server.address(), &Request::get("/mtls-bare", "mtls.test")).await;
+    assert_eq!(
+        response.status(),
+        502,
+        "a handshake the origin refused is an unreachable peer, got {}: {}",
+        response.status(),
+        response.text()
+    );
+
+    let observed = origin.wait_for_handshake_failure(BUDGET).await;
+    assert!(
+        observed.handshakes == 0,
+        "no handshake may complete without a client certificate: {observed:?}"
+    );
+
+    let _code = server.cancel_and_join().await;
+}

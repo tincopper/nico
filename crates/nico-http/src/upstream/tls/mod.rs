@@ -37,9 +37,11 @@ use std::{fs, io, path::PathBuf};
 use rustls::{RootCertStore, pki_types::CertificateDer};
 
 mod adapter;
+mod cert;
 mod policy;
 
 pub(crate) use adapter::apply;
+pub use cert::{CertMaterialError, ClientCertMaterial};
 pub(crate) use policy::RootSource;
 pub use policy::{BundleError, TlsPolicy, validate_bundle};
 

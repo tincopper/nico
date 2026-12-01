@@ -131,6 +131,23 @@ impl Reloader {
             }
         };
 
+        // The cached document's client certificates are materialized like any other publication's:
+        // startup is the one phase with nothing to fall back on, so an identity the files cannot
+        // produce stops the process, named — the same rule the member resolver follows.
+        let client_certs = match crate::upstream_cert::materialize(&document) {
+            Ok(certs) => certs,
+            Err(error) => {
+                let category = error.category();
+                tracing::warn!(
+                    source = self.source.name(),
+                    error = %error,
+                    error.category = ?category,
+                    "cached configuration document has an unusable upstream client certificate"
+                );
+                return Err(ReloadError::NotReady { category });
+            }
+        };
+
         // The generation continues where the cache left off, so a restart does not look like a
         // rollback to every observer of the status.
         let generation = Generation::new(cached.meta().generation());
@@ -155,6 +172,7 @@ impl Reloader {
             plan,
             llm,
             &members,
+            &client_certs,
         );
         self.handle.mark_stale();
         self.handle.mark_degraded(category);

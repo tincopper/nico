@@ -47,7 +47,7 @@ use crate::{
     quota::{BudgetStore, InProcessBudgetStore, UnavailablePolicy},
     upstream::{
         dns::ExpandedMembers,
-        pools::{SelectionTable, UpstreamPools},
+        pools::{SelectionTable, UpstreamClientCerts, UpstreamPools},
     },
 };
 
@@ -295,13 +295,16 @@ impl HttpStateHandle {
         chains: PublishedChains,
         llm: Arc<dyn LlmRoutes>,
         members: &ExpandedMembers,
+        client_certs: &UpstreamClientCerts,
     ) {
         // The member table is built from the same document and the same expansion, before the state
         // is stored, so the generation a request reads is never missing the members it names. A
         // request that read the previous generation keeps selecting from its own list: that table is
         // still alive through its `HttpState`, which is what makes an in-flight selection and its
         // document one generation.
-        let selection = self.pools.publish(snapshot.document(), members);
+        let selection = self
+            .pools
+            .publish(snapshot.document(), members, client_certs);
         self.current.store(Some(Arc::new(HttpState {
             snapshot,
             policies: chains,

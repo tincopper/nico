@@ -1,16 +1,22 @@
 //! The store one mock server serves, driven directly by the test that owns the handle.
 //!
-//! It keeps the full revision history of one key because that is what a watch replays from, and a
-//! live broadcast because that is how a watcher learns about a change that lands after it subscribed.
-//! Nothing here knows the wire: the services read this state and translate it.
+//! It keeps the per-key revision history of every key written through it: a *watch* replays from
+//! the history of the key it watches (the configuration document), and a *range* reads one key's
+//! newest entry. A live broadcast carries a change to every watcher of the matching key. Nothing
+//! here knows the wire: the services read this state and translate it.
+//!
+//! Multi-key is what makes the store an honest etcd double rather than a document reader: adapters
+//! beyond the configuration source (the affinity tables) bind keys of their own, and their CAS
+//! semantics need a store that can say "this key exists, that one does not".
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::{
+    collections::HashMap,
+    sync::{Mutex, MutexGuard, PoisonError},
+};
 
 use tokio::sync::broadcast;
 
-/// One revision of the watched key: the document bytes stored at that revision.
-///
-/// An empty value is the tombstone a delete leaves behind.
+/// One key's revisions, ascending. An empty value is the tombstone a delete leaves behind.
 pub(super) type History = Vec<(i64, Vec<u8>)>;
 
 /// Unlocks a poisoned lock by keeping the state: a test harness with a panicked test is already a
@@ -24,6 +30,7 @@ pub(super) fn held<'a, T>(
 /// One live change the store broadcasts to its watch streams.
 #[derive(Debug, Clone)]
 pub(super) struct LiveChange {
+    pub(super) key: Vec<u8>,
     pub(super) revision: i64,
     pub(super) value: Vec<u8>,
 }
@@ -31,9 +38,9 @@ pub(super) struct LiveChange {
 /// The shared state one server instance serves, driven directly by its tests.
 #[derive(Debug)]
 pub struct StoreState {
-    /// The full history of the key, ascending by revision. An empty value is a delete tombstone.
-    history: Mutex<History>,
-    /// The revision the store hands out next; one past the newest history entry.
+    /// Every key's full history, ascending by revision. An empty value is a delete tombstone.
+    keys: Mutex<HashMap<Vec<u8>, History>>,
+    /// The revision the store hands out next; global across keys, like etcd's.
     next_revision: Mutex<i64>,
     /// When set, every operation is refused with `permission_denied`.
     require_auth: Mutex<bool>,
@@ -48,7 +55,7 @@ impl StoreState {
     pub(super) fn new() -> Self {
         let (live, _initial) = broadcast::channel(64);
         Self {
-            history: Mutex::new(History::new()),
+            keys: Mutex::new(HashMap::new()),
             next_revision: Mutex::new(0),
             require_auth: Mutex::new(false),
             compact_to: Mutex::new(None),
@@ -56,26 +63,77 @@ impl StoreState {
         }
     }
 
-    /// Stores a new revision of the key, returns its mod revision, and broadcasts the change.
-    pub fn put(&self, document: &[u8]) -> i64 {
-        self.append(document.to_vec())
+    /// Stores a new revision of `key`, returns its mod revision, and broadcasts the change.
+    ///
+    /// The key is the caller's to state: the configuration-source scenarios pass the same key
+    /// their bootstrap file names, so the mock serves exactly the document the adapter reads.
+    pub fn put(&self, key: &[u8], value: &[u8]) -> i64 {
+        self.append(key, value.to_vec())
     }
 
-    /// Deletes the key: a tombstone revision, broadcast like any other change.
-    pub fn delete(&self) -> i64 {
-        self.append(Vec::new())
+    /// Deletes `key`: a tombstone revision, broadcast like any other change.
+    pub fn delete(&self, key: &[u8]) -> i64 {
+        self.append(key, Vec::new())
     }
 
-    fn append(&self, value: Vec<u8>) -> i64 {
+    /// Returns `key`'s newest value, or `None` when the key does not exist (or was deleted).
+    pub fn get(&self, key: &[u8]) -> Option<Vec<u8>> {
+        let history = self.history_of(key)?;
+        history
+            .last()
+            .filter(|(_, value)| !value.is_empty())
+            .map(|(_, value)| value.clone())
+    }
+
+    /// Atomically puts `key` = `value` only while `key` does not exist.
+    ///
+    /// Returns `true` when the write landed (the key was absent) and `false` when a live value
+    /// was already there — the mock's own compare-and-put, matching real etcd's
+    /// `version == 0` create-only transaction in one atomic step, which is what makes the mock
+    /// itself race-free for the scenarios that assert CAS semantics.
+    pub(super) fn put_if_absent(&self, key: &[u8], value: Vec<u8>) -> bool {
+        let mut keys = held(self.keys.lock());
+        let exists = keys
+            .get(key)
+            .and_then(|history| history.last())
+            .is_some_and(|(_, value)| !value.is_empty());
+        if exists {
+            return false;
+        }
         let revision = {
             let mut next = held(self.next_revision.lock());
             *next += 1;
             *next
         };
-        held(self.history.lock()).push((revision, value.clone()));
+        keys.entry(key.to_vec())
+            .or_default()
+            .push((revision, value.clone()));
+        drop(keys);
+        let _ = self.live.send(LiveChange {
+            key: key.to_vec(),
+            revision,
+            value,
+        });
+        true
+    }
+
+    fn append(&self, key: &[u8], value: Vec<u8>) -> i64 {
+        let revision = {
+            let mut next = held(self.next_revision.lock());
+            *next += 1;
+            *next
+        };
+        held(self.keys.lock())
+            .entry(key.to_vec())
+            .or_default()
+            .push((revision, value.clone()));
         // No receivers is the normal case before a watch is established; the change is still in
         // the history for replay.
-        let _ = self.live.send(LiveChange { revision, value });
+        let _ = self.live.send(LiveChange {
+            key: key.to_vec(),
+            revision,
+            value,
+        });
         revision
     }
 
@@ -102,8 +160,9 @@ impl StoreState {
         *held(self.next_revision.lock())
     }
 
-    pub(super) fn history(&self) -> History {
-        held(self.history.lock()).clone()
+    /// One key's history, ascending; empty when the key was never written.
+    pub(super) fn history_of(&self, key: &[u8]) -> Option<History> {
+        held(self.keys.lock()).get(key).cloned()
     }
 
     pub(super) fn compact_to(&self) -> Option<i64> {

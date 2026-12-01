@@ -112,10 +112,9 @@ pub mod state;
 mod trusted;
 
 pub(crate) mod budget;
-pub(crate) mod upstream;
-
 #[cfg(test)]
 mod test_support;
+pub(crate) mod upstream;
 
 pub use affinity::{
     AffinityKey, AffinityStoreError, AffinityTable, BoundMember, InProcessAffinityTable,
@@ -126,7 +125,8 @@ pub use error::{
     Rejection, RejectionError, Respond, escape_json_string,
 };
 pub use inbound::{
-    CertReloader, InboundTls, ReloadOutcome, ServerIdentityError, validate_server_identity,
+    CertReloader, InboundTls, ReloadOutcome, ServerIdentityError, SniCert, validate_client_ca,
+    validate_server_identity,
 };
 pub use plugin::{
     LogLevel, Outcome, Plugin, PluginBuildError, PluginChain, PluginContext, PluginEntry,
@@ -164,5 +164,8 @@ pub use upstream::{
         resolver,
     },
     pools::SelectionTable,
-    tls::{BundleError, TlsPolicy, TrustRootsError, ensure_usable, validate_bundle},
+    tls::{
+        BundleError, CertMaterialError, ClientCertMaterial, TlsPolicy, TrustRootsError,
+        ensure_usable, validate_bundle,
+    },
 };

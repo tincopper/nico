@@ -308,3 +308,88 @@ fn an_unknown_health_check_field_is_rejected() {
         .expect_err("a match body is not this document's vocabulary");
     assert!(matches!(error, DocumentError::Yaml { .. }), "got {error:?}");
 }
+
+#[test]
+fn a_client_certificate_on_a_cleartext_upstream_is_rejected() {
+    let upstream = concat!(
+        "  - name: api-backend\n",
+        "    scheme: http\n",
+        "    host: 127.0.0.1\n",
+        "    port: 8080\n",
+        "    tls:\n",
+        "      client_cert:\n",
+        "        cert_file: /etc/nico/tls/client.pem\n",
+        "        key_file: /etc/nico/tls/client.key\n",
+    );
+    let error = parse(&document(NO_ENTRIES, upstream, NO_ENTRIES))
+        .expect_err("a cleartext upstream has no handshake to present a certificate in");
+
+    assert!(
+        matches!(
+            &error,
+            DocumentError::InvalidField { field, .. } if *field == "upstreams[].tls"
+        ),
+        "expected an upstreams[].tls refusal, got {error:?}"
+    );
+}
+
+#[test]
+fn a_client_certificate_on_an_https_upstream_is_accepted() {
+    let upstream = concat!(
+        "  - name: api-backend\n",
+        "    scheme: https\n",
+        "    host: api.example.test\n",
+        "    port: 443\n",
+        "    tls:\n",
+        "      client_cert:\n",
+        "        cert_file: /etc/nico/tls/client.pem\n",
+        "        key_file: /etc/nico/tls/client.key\n",
+    );
+    let document = parse(&document(NO_ENTRIES, upstream, NO_ENTRIES))
+        .expect("an https upstream may declare a client identity");
+
+    let upstream = &document.upstreams()[0];
+    let reference = upstream.client_cert().expect("the reference is carried");
+    assert_eq!(
+        reference.cert_file().to_str(),
+        Some("/etc/nico/tls/client.pem")
+    );
+    assert_eq!(
+        reference.key_file().to_str(),
+        Some("/etc/nico/tls/client.key")
+    );
+}
+
+#[test]
+fn an_upstream_without_a_tls_block_carries_no_client_certificate() {
+    let document = parse(&document(
+        NO_ENTRIES,
+        &upstream_entry("127.0.0.1", 8080),
+        NO_ENTRIES,
+    ))
+    .expect("the plain upstream is valid");
+
+    assert!(
+        document.upstreams()[0].client_cert().is_none(),
+        "an omitted tls block is no identity"
+    );
+}
+
+#[test]
+fn an_unknown_field_in_the_upstream_tls_block_is_rejected() {
+    let upstream = concat!(
+        "  - name: api-backend\n",
+        "    scheme: https\n",
+        "    host: api.example.test\n",
+        "    port: 443\n",
+        "    tls:\n",
+        "      client_cert:\n",
+        "        cert_file: /etc/nico/tls/client.pem\n",
+        "        key_file: /etc/nico/tls/client.key\n",
+        "      extra: true\n",
+    );
+    let error = parse(&document(NO_ENTRIES, upstream, NO_ENTRIES))
+        .expect_err("the tls block is a closed shape");
+
+    assert!(matches!(error, DocumentError::Yaml { .. }), "got {error:?}");
+}

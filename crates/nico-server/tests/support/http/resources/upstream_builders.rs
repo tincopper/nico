@@ -27,6 +27,23 @@ impl Resources {
         self
     }
 
+    /// Adds an `https` upstream that presents a client certificate over TLS — the mutual-TLS form.
+    ///
+    /// The two fixture names are the identity the gateway *presents*; what the upstream's own
+    /// handshake is verified against stays the process-level trust roots.
+    pub(crate) fn tls_upstream_with_client_cert(
+        mut self,
+        name: &str,
+        host: &str,
+        port: u16,
+        cert_file: &'static str,
+        key_file: &'static str,
+    ) -> Self {
+        self.upstreams
+            .push(UpstreamEntry::tls(name, host, port).with_client_cert(cert_file, key_file));
+        self
+    }
+
     /// Adds a plaintext upstream with an explicit member list on one logical host.
     ///
     /// `host` is the identity every member is addressed by; each member is `(name, address)` and

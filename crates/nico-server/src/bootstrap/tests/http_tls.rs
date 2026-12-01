@@ -15,14 +15,14 @@ use nico_http::{InboundTls, Listener};
 use super::*;
 
 /// Returns one file of the workspace's shared TLS fixture set (`fixtures/tls/`).
-fn fixture(name: &str) -> PathBuf {
+pub(super) fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures/tls")
         .join(name)
 }
 
 /// A document whose `http` section holds `lines`.
-fn with_http(lines: &str) -> String {
+pub(super) fn with_http(lines: &str) -> String {
     format!(
         "{}http:\n{lines}",
         config_source("./resources.yaml", "notify", 100, 500)
@@ -30,22 +30,22 @@ fn with_http(lines: &str) -> String {
 }
 
 /// A document whose `http` section lists `entries` under `listeners`.
-fn with_listeners(entries: &str) -> String {
+pub(super) fn with_listeners(entries: &str) -> String {
     with_http(&format!("  listeners:\n{entries}"))
 }
 
 /// Loads a document whose `http.listeners` holds `entries`.
-fn launched(entries: &str) -> Result<BootstrapConfig, BootstrapError> {
+pub(super) fn launched(entries: &str) -> Result<BootstrapConfig, BootstrapError> {
     load_document(&with_listeners(entries))
 }
 
 /// Renders one listener entry at `listen`, with `tls` as its optional block.
-fn listener(listen: &str, tls: &str) -> String {
+pub(super) fn listener(listen: &str, tls: &str) -> String {
     format!("    - listen: {listen}\n{tls}")
 }
 
 /// Renders a listener's `tls` block for `cert` and `key`.
-fn identity(cert: &Path, key: &Path) -> String {
+pub(super) fn identity(cert: &Path, key: &Path) -> String {
     format!(
         "      tls:\n        cert_file: {}\n        key_file: {}\n",
         cert.display(),
@@ -54,7 +54,7 @@ fn identity(cert: &Path, key: &Path) -> String {
 }
 
 /// The fixture identity as a listener's `tls` block.
-fn fixture_identity() -> String {
+pub(super) fn fixture_identity() -> String {
     identity(&fixture("localhost.pem"), &fixture("localhost.key"))
 }
 

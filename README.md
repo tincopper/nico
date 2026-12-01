@@ -164,11 +164,15 @@ http:                    # 必填；一个条目 = 一个 listener
     #     cert_file: /etc/nico/tls/fullchain.pem
     #     key_file: /etc/nico/tls/key.pem
     #     # reload: true          # 可选；文件变更且新身份可用时原子换装，缺省 false
+    #     # client_ca_file: /etc/nico/tls/client-ca.pem   # 可选；存在即启用 mTLS（重启级变更）
+    #     # sni:                  # 可选；同一 listener 按握手 SNI 名追加证书（SNI 多证书）
+    #     #   - host: api.example.com
+    #     #     cert_file: /etc/nico/tls/api.pem
+    #     #     key_file: /etc/nico/tls/api.key
 
 proxy:                   # 可选；省略整段 = 使用平台证书库
   tls:
     ca_file: /etc/nico/roots.pem   # 完整信任根集合（PEM），整体替换平台库
-
 metrics:                 # 可选；省略整段 = 不监听、不装 recorder
   listen: 127.0.0.1:9090
   # 写上 `tls` 块即只经 TLS 提供（单证书、启动期加载、只协商 http/1.1）。
@@ -207,6 +211,15 @@ session_store:          # 可选；省略整段 = 粘性表留在进程内（单
   并配对，坏文件拒绝启动；TLS 1.2/1.3、ALPN `h2`/`http/1.1`；`tls.reload: true` 开启证书热加载——
   文件变更且新身份可用时原子换装，验证失败保持旧身份并告警），不带的条目只服务明文。两种条目可以在同一份配置里并存（TLS-only、纯明文、明文+TLS 都由同一张 schema 表达），
   每个连接报给上游的 `x-forwarded-proto` 由该连接自己的传输决定。
+- `tls.sni` 是同一 listener 上的 **SNI 多证书**：每条 `{host, cert_file, key_file}` 为一个主机名
+  追加一张证书，握手按客户端 SNI 名精确匹配（大小写不敏感）；未匹配的名字回落默认证书
+  （`cert_file/key_file`），因此单证书 listener 的行为不变。`host` 重复是配置错误；`reload: true`
+  时默认证书与全部 SNI 条目作为一批一起换装——任一文件验证失败整批保持旧身份，不会出现半新半旧。
+- `tls.client_ca_file` 启用 **mTLS**：存在即要求客户端证书并验证其链到该信任根（验证失败在
+  TLS 层拒绝，不产生 HTTP 响应）。验证通过的客户端证书自动成为认证事实——`source = "mtls"`、
+  subject 为证书 SHA-256 指纹（不含 DN 个人信息）——请求日志以 `authn=mtls`、`authn.subject=<指纹>`
+  记录；认证插件仍可按 first-writer-wins 覆盖该身份。客户端 CA 与上游信任根同为**启动期定型**：
+  改 CA 需要重启，`reload` 不重读它。证书字节、私钥与完整 DN 不进任何日志。
 - `tls` 块是**本 listener 出示的身份**；`proxy.tls` 是**上游**握手的信任根，两个方向两个名字。
 - `http.h2c` 是段级事实：作用于全部明文条目。只有 TLS 条目时写 `h2c: true` 是启动错误 —— 一个
   listener 只有一种传输，这个开关没有作用对象（TLS listener 走 ALPN 协商 HTTP/2，不受影响）。
@@ -434,6 +447,16 @@ upstreams:
       no_traffic_interval_ms: 30000   # 可选；缺省 = interval_ms；上游无真实请求时的检查间隔
       unhealthy_threshold: 2     # 可选；连续失败次数，默认 1，1..=100
       healthy_threshold: 2       # 可选；连续成功次数，默认 1，1..=100
+
+  # 上游 mTLS（可选）：要求客户端证书的 https 上游，网关出示自己的身份
+  - name: partner-api
+    scheme: https
+    host: partner.example.com
+    port: 443
+    tls:
+      client_cert:
+        cert_file: /etc/nico/tls/partner-client.pem   # 网关向上游出示的证书链
+        key_file: /etc/nico/tls/partner-client.key    # 与证书配对的私钥
 ```
 
 | 事实 | 说明 |
@@ -443,6 +466,7 @@ upstreams:
 | endpoint 不带 `scheme` | 一个 upstream 只有一种传输方式；混协议是两台不同的服务，写两条 upstream |
 | `weight: 0` 被拒绝 | 流量层没有“只兜底”的语义，0 权重等于永不选中但它看起来像个权重 |
 | 会话粘性 | 池上写 `upstream_sticky: true`（provider pool 用 `providers_sticky: true`）启用会话粘性：带认证身份的请求在 TTL 内绑定到上次服务它的成员（缺省 600s，`upstream_sticky_ttl_ms` 可覆盖，1..=86400000）。键是认证身份（tenant+subject），无身份回退调用方地址；绑定成员被剔除/不健康时不粘，走原策略。多副本部署写 `session_store` 节（etcd/redis）跨副本共享绑定；store 不可用固定 fail-open——请求正常服务但失去粘性，不引入新的 503。粘性不承诺跨副本强一致 |
+| 上游 mTLS | 写 `tls.client_cert` 即让该 upstream 的全部 TLS 连接（数据面与健康检查探测）出示证书链，供要求客户端证书的上游验证。仅在 `scheme: https` 的 upstream 合法；证书与私钥在**发布期**读取配对——文件缺失、换坏或不配对拒绝本次发布，上一代配置继续服务；换证书是文档变更（reload 生效），与信任根的重启级语义不同。证书字节与私钥不进任何日志 |
 | 主动健康检查 | 写 `health_check` 即启用周期探测：每个成员按 `interval_ms` 探测（无真实流量时用 `no_traffic_interval_ms`），连续失败达到 `unhealthy_threshold` 将成员移出轮转，连续成功达到 `healthy_threshold` 恢复。成员初始为健康；探测用 upstream 的 `host` 作 `Host`/SNI，不带凭据、不经过插件链/限流/token budget、不进请求日志与请求指标。探测结果在 `gateway_upstream_probe_total{upstream, endpoint, result}`（result ∈ ok/connect/timeout/5xx/status_mismatch）中可见；状态变化有独立 warn/info 日志，与被动剔除的 `gateway_upstream_ejected_total` 互不混淆 |
 | 成员数上限 | `schema_bounds.max_endpoints`（默认 64），只约束单个 upstream |
 
@@ -986,9 +1010,11 @@ scripts/gates/       git hook 背后的检查
   不展开——provider 目标仍是每请求首个解析地址。
 - **入站 TLS**：`http.listeners[]` 中带 `tls` 块的条目终止 TLS——单证书、启动期加载（TLS 1.2/1.3，
   ALPN h2+h1），明文条目与 TLS 条目可以在同一份配置里并存（即 nginx `listen 443 ssl` 的形状）。
-  `tls.reload: true` 开启证书热加载/轮换（文件变更原子换装，验证失败保持旧身份）；mTLS、SNI 多
-  证书、同一端口上自动识别明文与 TLS 暂未实现；需要这些能力时仍在前面放代理。上游方向直接支持
-  `https`（见 `proxy.tls.ca_file`）。
+  `tls.reload: true` 开启证书热加载/轮换（文件变更原子换装，验证失败保持旧身份）；`tls.sni` 支持
+  SNI 多证书（同一 listener 按握手主机名精确匹配追加证书，未匹配名字回落默认证书，host 重复是
+  配置错误）；`tls.client_ca_file` 支持 mTLS（客户端证书验证 + `authn=mtls` 身份，客户端 CA
+  与上游信任根同为重启级变更）；同一端口上自动识别明文与 TLS 暂未实现；需要这些能力时仍在前面
+  放代理。上游方向直接支持 `https`（见 `proxy.tls.ca_file`）。
 
 从 nginx 迁移的逐项对照、会改变请求行为的写法和检查清单见
 [`docs/nginx-migration.md`](docs/nginx-migration.md)。

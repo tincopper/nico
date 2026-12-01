@@ -63,16 +63,20 @@ async fn an_expired_binding_is_absent_and_the_slot_is_reused() {
 }
 
 #[tokio::test]
-async fn a_rebind_replaces_the_previous_member() {
+async fn a_second_bind_while_the_first_is_live_is_kept_out() {
     let table = InProcessAffinityTable::standing();
     AffinityTable::bind(&table, &key(1), &member("a"), SystemTime::now())
         .await
         .expect("the first bind lands");
     AffinityTable::bind(&table, &key(1), &member("b"), SystemTime::now())
         .await
-        .expect("the second bind lands");
+        .expect("the second bind is answered, not an error");
     let bound = AffinityTable::lookup(&table, &key(1)).await.expect("ok");
-    assert_eq!(bound, Some(member("b")), "the newest binding wins");
+    assert_eq!(
+        bound,
+        Some(member("a")),
+        "first-writer-wins: the live binding belongs to its first binder, not the latest writer"
+    );
 }
 
 #[tokio::test]

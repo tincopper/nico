@@ -94,10 +94,15 @@ pub trait AffinityTable: Send + Sync + fmt::Debug {
     /// Returns the member `key` was last bound to, or `None` when no live binding exists.
     async fn lookup(&self, key: &AffinityKey) -> Result<Option<BoundMember>, AffinityStoreError>;
 
-    /// Records that `key`'s requests are served by `member`, replacing any previous binding.
+    /// Records that `key`'s requests are served by `member`, **when no live binding exists**.
     ///
-    /// The binding lives for the TTL the table itself declares — the caller states no policy
-    /// here, because a deployment tunes expiry in one place, not once per route.
+    /// The rule is first-writer-wins: one key belongs to the first replica that bound it, and a
+    /// replica that finds a binding already present abandons its own write — that is the goal
+    /// achieved, not a failure. Concurrent first requests of one caller therefore all stick to the
+    /// same member instead of fighting, and a member change travels only through the binding's
+    /// own expiry: TTL out, lookup misses, the next request binds fresh. The TTL is the table's
+    /// own — the caller states no policy here, because a deployment tunes expiry in one place, not
+    /// once per route.
     async fn bind(
         &self,
         key: &AffinityKey,

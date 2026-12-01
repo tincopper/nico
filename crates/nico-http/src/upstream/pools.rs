@@ -47,7 +47,7 @@ use std::{
 
 use nico_core::{Document, Upstream};
 
-use super::{Destination, dns::ExpandedMembers};
+use super::{Destination, dns::ExpandedMembers, tls::ClientCertMaterial};
 
 mod active;
 pub(crate) mod health;
@@ -55,6 +55,14 @@ pub(crate) mod member;
 mod picker;
 pub(crate) mod probe;
 mod route_pool;
+
+/// The client identities one publication's upstreams present, by upstream name.
+///
+/// The publication pipeline resolves the documents' references into these materials before the
+/// generation is published, so a generation is never missing the identity one of its upstreams
+/// presents; an upstream that declared none and a deployment without a default are the same empty
+/// map entry — no certificate.
+pub(crate) type UpstreamClientCerts = HashMap<Arc<str>, Arc<ClientCertMaterial>>;
 
 /// The failure vocabulary a hook records, re-exported so no caller spells a member's failure as text.
 pub(crate) use health::{Failure as MemberFailure, Outcome as MemberOutcome};
@@ -90,6 +98,7 @@ impl UpstreamPools {
         &self,
         document: &Document,
         expanded: &ExpandedMembers,
+        client_certs: &UpstreamClientCerts,
     ) -> Arc<SelectionTable> {
         let mut previous = self.lock();
         let mut previous_route_pools = self.lock_route_pools();
@@ -102,6 +111,7 @@ impl UpstreamPools {
                 upstream,
                 inherited.as_deref(),
                 expanded,
+                client_certs.get(&key),
             ));
             history.insert(Arc::clone(&key), Arc::clone(&state));
             table.insert(key, state);
@@ -229,6 +239,9 @@ impl SelectionTable {
 pub(crate) struct Selected {
     /// The destination to connect to, named by the upstream's logical host.
     pub(crate) destination: Destination,
+    /// The client identity this upstream presents over TLS, when the generation published one
+    /// (or the deployment's process-level default filled it in).
+    pub(crate) client_cert: Option<Arc<crate::upstream::tls::ClientCertMaterial>>,
     /// The in-flight count this request holds, released when it is dropped.
     pub(crate) guard: ConnectionGuard,
 }

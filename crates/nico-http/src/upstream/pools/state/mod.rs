@@ -32,6 +32,10 @@ pub(crate) struct UpstreamState {
     /// The active check this generation's members are probed with, when the document enabled one.
     /// The active check this generation's members are probed with, when the document enabled one.
     health_check: Option<HealthCheck>,
+    /// The client identity every TLS connection to this upstream presents, when the generation
+    /// published one. Shared by data-plane peers and health-check probes alike: an upstream that
+    /// requires mTLS must be probed with the same identity it is served with.
+    client_cert: Option<Arc<crate::upstream::tls::ClientCertMaterial>>,
     /// The members in document order, and the facts a picker reads about them.
     members: MembersView,
     /// The strategy's implementation, with whatever state it keeps.
@@ -67,6 +71,7 @@ impl UpstreamState {
         upstream: &Upstream,
         previous: Option<&Self>,
         expanded: &ExpandedMembers,
+        client_cert: Option<&Arc<crate::upstream::tls::ClientCertMaterial>>,
     ) -> Self {
         let endpoints = upstream.endpoints();
         let previous_members = previous.map_or(&[][..], |state| state.members.list());
@@ -131,6 +136,7 @@ impl UpstreamState {
             ejection: upstream.ejection(),
             strategy: upstream.strategy(),
             health_check: upstream.health_check().cloned(),
+            client_cert: client_cert.cloned(),
             members: MembersView { members, names },
             picker,
         }
@@ -270,6 +276,7 @@ impl UpstreamState {
         Selected {
             destination: Destination::new(self.scheme, Arc::clone(id.address()), id.port())
                 .with_authority(Arc::clone(&self.authority)),
+            client_cert: self.client_cert.clone(),
             guard: ConnectionGuard::begin(
                 Arc::clone(&self.name),
                 Arc::clone(member.state()),
@@ -309,6 +316,11 @@ impl UpstreamState {
     /// Returns the upstream's scheme: whether a probe connects over TLS.
     pub(crate) fn scheme(&self) -> Scheme {
         self.scheme
+    }
+
+    /// Returns the client identity a probe presents, when the generation published one.
+    pub(crate) fn client_cert(&self) -> Option<&Arc<crate::upstream::tls::ClientCertMaterial>> {
+        self.client_cert.as_ref()
     }
 
     /// Returns the logical host a probe's Host header and TLS SNI carry.

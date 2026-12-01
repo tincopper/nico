@@ -13,6 +13,8 @@
 
 use std::net::SocketAddr;
 
+use crate::support::tls::fixture;
+
 /// One entry of the document's `upstreams` collection.
 #[derive(Debug, Clone)]
 pub(crate) struct UpstreamEntry {
@@ -28,6 +30,9 @@ pub(crate) struct UpstreamEntry {
     ejection: Option<(u32, u32)>,
     /// The upstream's active health check, rendered when a scenario enables one.
     health_check: Option<HealthCheckEntry>,
+    /// The `(cert_file, key_file)` the upstream presents over TLS, rendered when a scenario
+    /// declares a mutual-TLS identity.
+    client_cert: Option<(&'static str, &'static str)>,
 }
 
 /// One `health_check` block: the fields a scenario varies, defaults applied at render time.
@@ -84,6 +89,7 @@ impl UpstreamEntry {
             strategy: None,
             ejection: None,
             health_check: None,
+            client_cert: None,
         }
     }
 
@@ -98,6 +104,7 @@ impl UpstreamEntry {
             strategy: None,
             ejection: None,
             health_check: None,
+            client_cert: None,
         }
     }
 
@@ -134,6 +141,19 @@ impl UpstreamEntry {
         self
     }
 
+    /// Declares the mutual-TLS identity this upstream presents over TLS.
+    ///
+    /// The values are fixture file names, like every other certificate argument; the scenario
+    /// chooses *which* identity to present and the fixtures directory is where they live.
+    pub(crate) fn with_client_cert(
+        mut self,
+        cert_file: &'static str,
+        key_file: &'static str,
+    ) -> Self {
+        self.client_cert = Some((cert_file, key_file));
+        self
+    }
+
     /// Renders the entry as the lines it occupies under `upstreams:`.
     pub(crate) fn render(&self) -> String {
         let mut entry = format!(
@@ -145,6 +165,13 @@ impl UpstreamEntry {
         );
         if let Some(strategy) = self.strategy {
             entry.push_str(&format!("    strategy: {strategy}\n"));
+        }
+        if let Some((cert_file, key_file)) = self.client_cert {
+            entry.push_str(&format!(
+                "    tls:\n      client_cert:\n        cert_file: {}\n        key_file: {}\n",
+                fixture(cert_file).display(),
+                fixture(key_file).display(),
+            ));
         }
         if let Some((max_fails, fail_timeout_ms)) = self.ejection {
             entry.push_str(&format!("    max_fails: {max_fails}\n"));

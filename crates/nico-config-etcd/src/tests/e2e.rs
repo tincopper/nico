@@ -46,8 +46,8 @@ fn assert_events(outcome: WatchOutcome, expected: &[WatchEvent]) {
 #[tokio::test]
 async fn load_reads_the_newest_revision_over_the_real_wire() {
     let server = MockServer::start().await.expect("the mock etcd starts");
-    server.state().put(b"doc-1");
-    server.state().put(b"doc-2");
+    server.state().put(MOCK_KEY.as_bytes(), b"doc-1");
+    server.state().put(MOCK_KEY.as_bytes(), b"doc-2");
     let client = connected(&server).await;
 
     let entry = client
@@ -86,8 +86,8 @@ async fn auth_refusal_maps_to_the_seams_auth_error() {
 #[tokio::test]
 async fn watch_replays_history_from_the_start_revision_inclusive() {
     let server = MockServer::start().await.expect("the mock etcd starts");
-    server.state().put(b"doc-1");
-    server.state().put(b"doc-2");
+    server.state().put(MOCK_KEY.as_bytes(), b"doc-1");
+    server.state().put(MOCK_KEY.as_bytes(), b"doc-2");
     let client = connected(&server).await;
 
     let mut stream = client
@@ -120,7 +120,7 @@ async fn watch_streams_live_changes_over_the_wire() {
         .watch(MOCK_KEY, 1)
         .await
         .expect("the watch establishes");
-    server.state().put(b"live-doc");
+    server.state().put(MOCK_KEY.as_bytes(), b"live-doc");
     let outcome = stream
         .recv()
         .await
@@ -139,7 +139,7 @@ async fn watch_streams_live_changes_over_the_wire() {
 #[tokio::test]
 async fn a_delete_surfaces_as_the_seams_delete_event() {
     let server = MockServer::start().await.expect("the mock etcd starts");
-    server.state().put(b"doc-1");
+    server.state().put(MOCK_KEY.as_bytes(), b"doc-1");
     let client = connected(&server).await;
 
     let mut stream = client
@@ -159,7 +159,7 @@ async fn a_delete_surfaces_as_the_seams_delete_event() {
         }],
     );
 
-    server.state().delete();
+    server.state().delete(MOCK_KEY.as_bytes());
     let outcome = stream
         .recv()
         .await
@@ -171,8 +171,8 @@ async fn a_delete_surfaces_as_the_seams_delete_event() {
 #[tokio::test]
 async fn a_compacted_start_is_canceled_naming_the_revision() {
     let server = MockServer::start().await.expect("the mock etcd starts");
-    server.state().put(b"doc-1");
-    server.state().put(b"doc-2");
+    server.state().put(MOCK_KEY.as_bytes(), b"doc-1");
+    server.state().put(MOCK_KEY.as_bytes(), b"doc-2");
     server.state().compact(1);
     let client = connected(&server).await;
 
@@ -197,8 +197,8 @@ async fn a_compacted_start_is_canceled_naming_the_revision() {
 #[tokio::test]
 async fn a_start_past_the_compaction_serves_the_live_tail() {
     let server = MockServer::start().await.expect("the mock etcd starts");
-    server.state().put(b"doc-1");
-    server.state().put(b"doc-2");
+    server.state().put(MOCK_KEY.as_bytes(), b"doc-1");
+    server.state().put(MOCK_KEY.as_bytes(), b"doc-2");
     server.state().compact(1);
     let client = connected(&server).await;
 
@@ -208,7 +208,7 @@ async fn a_start_past_the_compaction_serves_the_live_tail() {
         .watch(MOCK_KEY, 3)
         .await
         .expect("the watch establishes");
-    server.state().put(b"doc-3");
+    server.state().put(MOCK_KEY.as_bytes(), b"doc-3");
     let outcome = stream
         .recv()
         .await
@@ -229,7 +229,7 @@ async fn a_start_past_the_compaction_serves_the_live_tail() {
 #[tokio::test]
 async fn the_adapter_delivers_snapshots_over_the_real_wire() {
     let server = MockServer::start().await.expect("the mock etcd starts");
-    server.state().put(b"doc-1");
+    server.state().put(MOCK_KEY.as_bytes(), b"doc-1");
     let client: Arc<dyn EtcdClient> = Arc::new(connected(&server).await);
     let source = EtcdConfigSource::new(MOCK_KEY, MAX_BYTES, client);
 
@@ -237,7 +237,7 @@ async fn the_adapter_delivers_snapshots_over_the_real_wire() {
     assert_eq!(loaded.revision().seq(), 1);
     assert_eq!(loaded.bytes().as_ref(), b"doc-1");
 
-    server.state().put(b"doc-2");
+    server.state().put(MOCK_KEY.as_bytes(), b"doc-2");
     let mut watch = source
         .watch(Some(loaded.revision()))
         .await
@@ -256,8 +256,8 @@ async fn the_adapter_delivers_snapshots_over_the_real_wire() {
 #[tokio::test]
 async fn a_compacted_start_answers_one_resync() {
     let server = MockServer::start().await.expect("the mock etcd starts");
-    server.state().put(b"doc-1");
-    server.state().put(b"doc-2");
+    server.state().put(MOCK_KEY.as_bytes(), b"doc-1");
+    server.state().put(MOCK_KEY.as_bytes(), b"doc-2");
     server.state().compact(1);
     let client: Arc<dyn EtcdClient> = Arc::new(connected(&server).await);
     let source = EtcdConfigSource::new(MOCK_KEY, MAX_BYTES, client);
@@ -313,7 +313,7 @@ async fn an_auth_refusal_is_unavailable_at_the_contract() {
 #[tokio::test]
 async fn a_dead_endpoint_in_the_list_does_not_break_the_client() {
     let server = MockServer::start().await.expect("the mock etcd starts");
-    server.state().put(b"doc-1");
+    server.state().put(MOCK_KEY.as_bytes(), b"doc-1");
     let live = server.endpoint();
     let dead = format!("{live}/unreachable");
 
@@ -352,7 +352,7 @@ async fn a_dead_endpoint_in_the_list_does_not_break_the_client() {
         .watch(MOCK_KEY, 2)
         .await
         .expect("the watch establishes");
-    server.state().put(b"doc-2");
+    server.state().put(MOCK_KEY.as_bytes(), b"doc-2");
     let outcome = stream
         .recv()
         .await

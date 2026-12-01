@@ -92,8 +92,18 @@ impl AffinityTable for FakeAffinityBackend {
         if let Some(error) = self.lock_failure().take() {
             return Err(error);
         }
-        self.lock_bindings()
-            .insert(*key, (member.clone(), SystemTime::now()));
+        let mut bindings = self.lock_bindings();
+        // First-writer-wins: a live binding stays. An expired one is as good as absent and is
+        // replaced — the TTL-out path, not an overwrite.
+        if let Some((_, bound_at)) = bindings.get(key) {
+            let elapsed = SystemTime::now()
+                .duration_since(*bound_at)
+                .unwrap_or(Duration::ZERO);
+            if elapsed < Duration::from_secs(600) {
+                return Ok(());
+            }
+        }
+        bindings.insert(*key, (member.clone(), SystemTime::now()));
         Ok(())
     }
 }

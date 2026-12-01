@@ -13,9 +13,9 @@
 //! that consumes these settings re-checks the identity before building its listener, so a file that
 //! changes in between is a clean startup failure, not an abort inside the framework.
 
-use std::{fs, path::PathBuf};
+use std::{collections::HashSet, fs, path::PathBuf};
 
-use nico_http::{InboundTls, validate_server_identity};
+use nico_http::{InboundTls, SniCert, validate_server_identity};
 use serde::{Deserialize, Deserializer};
 
 use super::BootstrapError;
@@ -26,8 +26,21 @@ use super::BootstrapError;
 pub(super) struct RawTlsIdentity {
     cert_file: Option<PathBuf>,
     key_file: Option<PathBuf>,
+    /// Per-host certificate overrides served on the same listener via SNI.
+    sni: Option<Vec<RawSniCert>>,
+    /// The trust root client certificates must chain to; present means mutual TLS.
+    client_ca_file: Option<PathBuf>,
     /// Opt-in hot reload: absent means the identity is read once at startup.
     reload: Option<bool>,
+}
+
+/// One `sni` entry exactly as written.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSniCert {
+    host: String,
+    cert_file: PathBuf,
+    key_file: PathBuf,
 }
 
 /// Reads a `tls` key when it is present, including when its body is empty.
@@ -61,6 +74,52 @@ impl RawTlsIdentity {
         let cert_file = required(field, &self.cert_file, "cert_file")?;
         let key_file = required(field, &self.key_file, "key_file")?;
 
+        // The overrides are validated exactly like the default pair: a file a handshake can be
+        // answered with is a file whose bytes were checked before the listener was built. A host
+        // that appears twice would make which certificate serves that name ambiguous, so the
+        // duplicate is refused rather than resolved by order.
+        let mut sni = Vec::new();
+        let mut seen = HashSet::new();
+        for entry in self.sni.as_deref().unwrap_or_default() {
+            if entry.host.is_empty() {
+                return Err(invalid(field, "sni.host", "must not be empty"));
+            }
+            let host = entry.host.to_ascii_lowercase();
+            if !seen.insert(host.clone()) {
+                return Err(invalid(
+                    field,
+                    "sni",
+                    format!("names host `{host}` more than once"),
+                ));
+            }
+            let certificate = fs::read(&entry.cert_file).map_err(|source| {
+                invalid(
+                    field,
+                    "sni.cert_file",
+                    format!("could not be read: {source}"),
+                )
+            })?;
+            let key = fs::read(&entry.key_file).map_err(|source| {
+                invalid(
+                    field,
+                    "sni.key_file",
+                    format!("could not be read: {source}"),
+                )
+            })?;
+            validate_server_identity(&certificate, &key).map_err(|error| {
+                invalid(
+                    field,
+                    "sni",
+                    format!("is not a usable TLS identity for `{host}`: {error}"),
+                )
+            })?;
+            sni.push(SniCert::new(
+                host,
+                entry.cert_file.clone(),
+                entry.key_file.clone(),
+            ));
+        }
+
         let certificate = fs::read(&cert_file).map_err(|source| {
             invalid(field, "cert_file", format!("could not be read: {source}"))
         })?;
@@ -74,7 +133,31 @@ impl RawTlsIdentity {
                 format!("is not a usable TLS identity: {error}"),
             )
         })?;
+        // The client CA is a trust root: it is read and checked here like every other startup-time
+        // root, and it never reloads (the acceptor bakes it in; the same semantics as the upstream
+        // `proxy.tls.ca_file`). Its error names the field, never the bytes.
+        let client_ca_file = match self
+            .client_ca_file
+            .as_ref()
+            .filter(|path| !path.as_os_str().is_empty())
+        {
+            Some(path) => {
+                let bytes = fs::read(path).map_err(|source| {
+                    invalid(
+                        field,
+                        "client_ca_file",
+                        format!("could not be read: {source}"),
+                    )
+                })?;
+                nico_http::validate_client_ca(&bytes)
+                    .map_err(|reason| invalid(field, "client_ca_file", reason))?;
+                Some(path.clone())
+            }
+            None => None,
+        };
         Ok(InboundTls::from_bootstrap(cert_file, key_file)
+            .with_sni(sni)
+            .with_client_ca_option(client_ca_file)
             .with_reload(self.reload.unwrap_or(false)))
     }
 }

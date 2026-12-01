@@ -8,7 +8,8 @@
 use std::sync::Arc;
 
 use crate::config::{
-    CircuitBreaker, Ejection, Endpoint, ExpectedStatus, HealthCheck, ProbeMethod, Upstream,
+    CircuitBreaker, ClientCertRef, Ejection, Endpoint, ExpectedStatus, HealthCheck, ProbeMethod,
+    Upstream,
     provider::{
         DEFAULT_COOLDOWN_MS as DEFAULT_BREAKER_COOLDOWN_MS,
         DEFAULT_FAILURE_THRESHOLD as DEFAULT_BREAKER_THRESHOLD,
@@ -37,6 +38,7 @@ pub(super) fn materialize_upstream(raw: RawUpstream) -> Upstream {
         max_fails,
         fail_timeout_ms,
         health_check,
+        tls,
     } = raw;
     let endpoints: Arc<[Endpoint]> = match endpoints {
         Some(members) => members
@@ -72,7 +74,16 @@ pub(super) fn materialize_upstream(raw: RawUpstream) -> Upstream {
             fail_timeout_ms.unwrap_or(DEFAULT_FAIL_TIMEOUT_MS),
         ),
         health_check: health_check.map(materialize_health_check),
+        client_cert: tls.and_then(|tls| tls.client_cert.map(materialize_client_cert)),
     }
+}
+
+/// Turns one written client certificate into its reference form.
+///
+/// The document names files; reading them is the publication pipeline's job, so materialization
+/// moves the paths and nothing else.
+fn materialize_client_cert(raw: crate::config::raw::RawClientCert) -> ClientCertRef {
+    ClientCertRef::new(raw.cert_file.into(), raw.key_file.into())
 }
 
 /// Turns one written health check into its validated model, applying the section's defaults.

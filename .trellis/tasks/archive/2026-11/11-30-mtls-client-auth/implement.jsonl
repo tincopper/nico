@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/backend/index.md", "reason": "backend spec index: entry point to all binding contracts"}
+{"file": ".trellis/spec/backend/pingora-guidelines.md", "reason": "pingora integration rules for listener/TLS assembly"}
+{"file": ".trellis/spec/backend/error-handling.md", "reason": "typed error vocabulary for handshake/identity failures"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "quality gates: fmt/clippy/tests/file-budget"}

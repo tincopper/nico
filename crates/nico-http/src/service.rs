@@ -16,7 +16,12 @@
 //! library — it can be embedded in a test or a second front-end without installing a signal
 //! handler as a side effect of being linked.
 
-use std::{io, sync::Arc};
+use std::{
+    collections::HashMap,
+    io,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use nico_core::MAX_ATTEMPTS_PER_ROUTE;
 use pingora::{
@@ -27,7 +32,11 @@ use pingora::{
     server::configuration::ServerConf,
     services::listening::Service,
 };
-use rustls::server::ResolvesServerCert;
+use rustls::{
+    RootCertStore,
+    pki_types::{CertificateDer, pem::PemObject},
+    server::{ResolvesServerCert, WebPkiClientVerifier, danger::ClientCertVerifier},
+};
 
 use crate::{
     inbound::{
@@ -208,6 +217,14 @@ pub enum ServiceBuildError {
         #[source]
         source: pingora::Error,
     },
+    /// The client-certificate trust root cannot serve a verifier.
+    #[error("the client CA `{path}` {reason}")]
+    ClientCa {
+        /// The configured path (configuration, printed; the bytes never are).
+        path: PathBuf,
+        /// What failed about it.
+        reason: std::borrow::Cow<'static, str>,
+    },
 }
 
 /// Which protocols a TLS listener offers over ALPN.
@@ -266,15 +283,24 @@ pub fn listener_tls_with_reload(
     identity: &InboundTls,
     alpn: ListenerAlpn,
 ) -> Result<(TlsSettings, CertReloader), ServiceBuildError> {
-    let (certificate, key) = read_identity(identity).map_err(|error| match error {
-        crate::inbound::IdentityReadError::Certificate { source } => {
-            ServiceBuildError::CertificateRead { source }
-        }
-        crate::inbound::IdentityReadError::Key { source } => ServiceBuildError::KeyRead { source },
-    })?;
-    validate_server_identity(&certificate, &key)
-        .map_err(|source| ServiceBuildError::Identity { source })?;
-    let certified = certified_key(&certificate, &key)
+    // The whole identity set — the default pair plus every SNI override — is read and validated
+    // here, in declaration order: the order is the digest order the reloader hashes, so a caller
+    // priming from these bytes and a reloader pass always see one batch the same way.
+    let mut primed = Vec::new();
+    for identity in identity.all_identities() {
+        let (certificate, key) = read_identity(&identity).map_err(|error| match error {
+            crate::inbound::IdentityReadError::Certificate { source } => {
+                ServiceBuildError::CertificateRead { source }
+            }
+            crate::inbound::IdentityReadError::Key { source } => {
+                ServiceBuildError::KeyRead { source }
+            }
+        })?;
+        validate_server_identity(&certificate, &key)
+            .map_err(|source| ServiceBuildError::Identity { source })?;
+        primed.push((certificate, key));
+    }
+    let certified = certified_key(&primed[0].0, &primed[0].1)
         .map_err(|source| ServiceBuildError::Identity { source })?;
 
     let cert_path = identity
@@ -286,15 +312,83 @@ pub fn listener_tls_with_reload(
         .to_str()
         .ok_or(ServiceBuildError::Path)?;
     let resolver = Arc::new(DynamicCertResolver::new(Arc::clone(&certified)));
+    // Every override's bytes were validated above; loading them into the resolver repeats only
+    // the parse, so a handshake can never reach an identity this function did not check.
+    let sni_keys = identity
+        .sni()
+        .iter()
+        .zip(primed.iter().skip(1))
+        .map(|(entry, (certificate, key))| {
+            certified_key(certificate, key)
+                .map(|key| (entry.host().to_owned(), key))
+                .map_err(|source| ServiceBuildError::Identity { source })
+        })
+        .collect::<Result<HashMap<_, _>, _>>()?;
+    resolver.swap_sni(sni_keys);
+
     let mut settings = TlsSettings::intermediate(cert_path, key_path)
         .map_err(|source| ServiceBuildError::Tls { source: *source })?;
     settings.set_cert_resolver(Arc::clone(&resolver) as Arc<dyn ResolvesServerCert>);
+    // Mutual TLS is opt-in per listener: a configured `client_ca_file` asks every client for a
+    // certificate and refuses one that does not chain to it; the absence keeps the handshake
+    // one-sided, exactly as before this feature existed.
+    let verifier = match identity.client_ca_file() {
+        Some(ca_path) => Some(client_cert_verifier(ca_path)?),
+        None => None,
+    };
+    if let Some(verifier) = verifier.as_ref() {
+        settings.set_client_cert_verifier(Arc::clone(verifier) as Arc<dyn ClientCertVerifier>);
+    }
     match alpn {
         ListenerAlpn::Http1 => settings.set_alpn(ALPN::H1),
         ListenerAlpn::Http2Or1 => settings.enable_h2(),
     }
-    let reloader = CertReloader::new(identity.clone(), resolver, &certificate, &key);
+    let reloader = CertReloader::new(identity.clone(), resolver, &primed);
     Ok((settings, reloader))
+}
+
+/// Loads one trust root and builds the client-certificate verifier for it.
+///
+/// The verifier is the one object the acceptor consumes, so it is built once here and shared: a
+/// reload that swaps a CA rebuilds it, and the builder's errors are the vocabulary the assembly
+/// reports.
+///
+/// # Errors
+/// Returns [`ServiceBuildError::ClientCa`] when the file cannot be read, holds no certificate, or
+/// is not a bundle rustls can build a verifier from.
+fn client_cert_verifier(ca_path: &Path) -> Result<Arc<dyn ClientCertVerifier>, ServiceBuildError> {
+    let certificates =
+        CertificateDer::pem_file_iter(ca_path).map_err(|source| ServiceBuildError::ClientCa {
+            path: ca_path.to_owned(),
+            reason: format!("could not be read: {source}").into(),
+        })?;
+    let mut roots = RootCertStore::empty();
+    for certificate in certificates {
+        let certificate = certificate.map_err(|source| ServiceBuildError::ClientCa {
+            path: ca_path.to_owned(),
+            reason: format!("holds an unusable certificate: {source}").into(),
+        })?;
+        roots
+            .add(certificate)
+            .map_err(|source| ServiceBuildError::ClientCa {
+                path: ca_path.to_owned(),
+                reason: format!("is not a usable trust root: {source}").into(),
+            })?;
+    }
+    if roots.is_empty() {
+        return Err(ServiceBuildError::ClientCa {
+            path: ca_path.to_owned(),
+            reason: "contains no certificate".into(),
+        });
+    }
+    let builder = WebPkiClientVerifier::builder(Arc::new(roots));
+    let verifier = builder
+        .build()
+        .map_err(|source| ServiceBuildError::ClientCa {
+            path: ca_path.to_owned(),
+            reason: format!("could not build a client-certificate verifier: {source}").into(),
+        })?;
+    Ok(verifier)
 }
 
 /// Rounds a configured window in milliseconds up to whole seconds and never down to zero.

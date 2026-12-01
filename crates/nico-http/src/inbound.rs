@@ -11,29 +11,44 @@
 //! printed); the bytes and the key are not.
 
 use std::{
+    collections::HashMap,
     fmt, fs, io,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard},
 };
 
 use arc_swap::ArcSwap;
 use rustls::{
     ServerConfig,
-    pki_types::{CertificateDer, PrivateKeyDer},
+    pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
     server::ResolvesServerCert,
     sign::CertifiedKey,
 };
-use sha2::{Digest as _, Sha256};
+
+mod reload;
+mod sni;
+
+pub use reload::{CertReloader, ReloadFailure, ReloadOutcome};
+pub use sni::{SniCert, SniLookup};
 
 /// Where a TLS listener's certificate chain and private key live.
 ///
 /// The values are paths, not bytes: the bootstrap file names files, and the data plane reads them
 /// once when it builds the listener. Keeping paths in the settings type keeps `HttpSettings` a plain
 /// value even though the bytes are a secret.
+///
+/// The default pair (`cert_file`/`key_file`) is the identity handshakes without a matching SNI name
+/// are answered with; [`SniCert`] entries override it per exact host name. Both sets are read and
+/// paired when the listener is built, and reload — when enabled — watches all of them as one batch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InboundTls {
     cert_file: PathBuf,
     key_file: PathBuf,
+    /// Per-host overrides of the default identity, exact-matched against the client's SNI name.
+    sni: Vec<SniCert>,
+    /// The trust root client certificates must chain to. `None` is the standing behaviour: no
+    /// client certificate is requested, and the handshake proves only the server's identity.
+    client_ca_file: Option<PathBuf>,
     /// Whether the deployment asked for this identity's files to be watched and swapped at
     /// runtime. `false` is the standing behaviour: the bytes are read once and never again.
     reload: bool,
@@ -46,8 +61,36 @@ impl InboundTls {
         Self {
             cert_file,
             key_file,
+            sni: Vec::new(),
+            client_ca_file: None,
             reload: false,
         }
+    }
+
+    /// Attaches per-host certificate overrides. The hosts are exact-matched (case-insensitively,
+    /// as SNI names are) against the client's handshake; an unmatched name falls back to the
+    /// default pair.
+    #[must_use]
+    pub fn with_sni(mut self, sni: Vec<SniCert>) -> Self {
+        self.sni = sni;
+        self
+    }
+
+    /// Requires and verifies client certificates against `ca_file`. Present means mutual TLS:
+    /// the handshake asks for a client certificate and refuses one that does not chain to this
+    /// root. Omitted (the standing behaviour) means the listener never asks for one.
+    #[must_use]
+    pub fn with_client_ca(mut self, ca_file: PathBuf) -> Self {
+        self.client_ca_file = Some(ca_file);
+        self
+    }
+
+    /// The optional form of [`Self::with_client_ca`], for callers that resolve the field before
+    /// choosing: `None` keeps the one-sided handshake.
+    #[must_use]
+    pub fn with_client_ca_option(mut self, ca_file: Option<PathBuf>) -> Self {
+        self.client_ca_file = ca_file;
+        self
     }
 
     /// Marks this identity's files as watched: the reloader re-reads them and swaps the listener's
@@ -70,11 +113,69 @@ impl InboundTls {
         &self.key_file
     }
 
+    /// Returns the per-host certificate overrides this identity carries.
+    #[must_use]
+    pub fn sni(&self) -> &[SniCert] {
+        &self.sni
+    }
+
+    /// Returns the client-certificate trust root, when mutual TLS is configured.
+    #[must_use]
+    pub fn client_ca_file(&self) -> Option<&Path> {
+        self.client_ca_file.as_deref()
+    }
+
     /// Returns whether this identity's files are watched for changes.
     #[must_use]
     pub const fn reloads(&self) -> bool {
         self.reload
     }
+
+    /// Every identity this listener serves: the default pair first, then each SNI override. The
+    /// order is the digest order the reloader hashes, so a caller reading files in this order sees
+    /// exactly the bytes one reload pass would.
+    pub(crate) fn all_identities(&self) -> impl Iterator<Item = InboundTls> {
+        let default = InboundTls {
+            cert_file: self.cert_file.clone(),
+            key_file: self.key_file.clone(),
+            sni: Vec::new(),
+            client_ca_file: self.client_ca_file.clone(),
+            reload: self.reload,
+        };
+        std::iter::once(default).chain(self.sni.iter().map(|entry| InboundTls {
+            cert_file: entry.cert_file().to_path_buf(),
+            key_file: entry.key_file().to_path_buf(),
+            sni: Vec::new(),
+            client_ca_file: self.client_ca_file.clone(),
+            reload: self.reload,
+        }))
+    }
+}
+
+/// Checks that `pem` is a usable client-certificate trust root.
+///
+/// The bootstrap runs this while reading a `tls.client_ca_file`, so a document that passes cannot
+/// fail again at listener assembly: the wording here is the same the verifier builder would
+/// produce, from the crate that knows which parse that builder performs. One reason covers every
+/// unusable shape — unreadable PEM, no certificate, a bundle rustls rejects — and none of them
+/// names a PEM section.
+///
+/// # Errors
+/// Returns the reason the bundle cannot serve, for the caller's field error to carry.
+pub fn validate_client_ca(pem: &[u8]) -> Result<(), String> {
+    let certificates = rustls::pki_types::CertificateDer::pem_slice_iter(pem)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("is not a readable certificate bundle: {error}"))?;
+    if certificates.is_empty() {
+        return Err("contains no certificate".into());
+    }
+    let mut roots = rustls::RootCertStore::empty();
+    for certificate in certificates {
+        roots
+            .add(certificate)
+            .map_err(|error| format!("is not a usable trust root: {error}"))?;
+    }
+    Ok(())
 }
 
 /// Why a certificate chain and private key cannot serve a TLS listener.
@@ -214,168 +315,55 @@ pub(crate) enum IdentityReadError {
     },
 }
 
-/// The certificate resolver of one TLS listener, over a swappable identity.
+/// The certificate resolver of one TLS listener, over a swappable identity set.
 ///
-/// Every handshake queries the current slot — rustls resolves per handshake, so a swap is visible
-/// to new connections the instant it lands and leaves established connections untouched. A listener
-/// whose document disabled reload simply never has its slot swapped.
+/// Every handshake queries the current slots — rustls resolves per handshake, so a swap is visible
+/// to new connections the instant it lands and leaves established connections untouched. The
+/// default slot answers handshakes without a matching SNI name; an SNI override that matched is
+/// looked up per handshake, so a name whose files were never loaded resolves to the default slot.
+/// A listener whose document disabled reload simply never has its slots swapped.
 #[derive(Debug)]
 pub struct DynamicCertResolver {
-    key: ArcSwap<CertifiedKey>,
+    default: ArcSwap<CertifiedKey>,
+    sni: Mutex<HashMap<String, Arc<CertifiedKey>>>,
 }
 
 impl DynamicCertResolver {
     /// Wraps the identity this listener starts with.
     pub(crate) fn new(key: Arc<CertifiedKey>) -> Self {
         Self {
-            key: ArcSwap::new(Arc::clone(&key)),
+            default: ArcSwap::new(Arc::clone(&key)),
+            sni: Mutex::new(HashMap::new()),
         }
     }
 
-    /// Replaces the identity every future handshake is answered with.
+    /// Replaces the identity every future handshake without a matching SNI name is answered with.
     pub(crate) fn swap(&self, key: Arc<CertifiedKey>) {
-        self.key.store(Arc::clone(&key));
+        self.default.store(Arc::clone(&key));
+    }
+
+    /// Replaces the whole SNI map (host → identity) for future handshakes.
+    pub(crate) fn swap_sni(&self, sni: HashMap<String, Arc<CertifiedKey>>) {
+        *self.locked_sni() = sni;
+    }
+
+    /// Takes the SNI map's lock, recovering a poisoned one (a poisoned map still describes the
+    /// last complete swap, which is the identity set that should keep serving).
+    fn locked_sni(&self) -> MutexGuard<'_, HashMap<String, Arc<CertifiedKey>>> {
+        self.sni
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 }
 
 impl ResolvesServerCert for DynamicCertResolver {
-    fn resolve(&self, _client_hello: rustls::server::ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
-        Some(self.key.load_full())
-    }
-}
-
-/// What one reloader pass did about the identity it watches.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReloadOutcome {
-    /// The identity files hold the bytes this process already serves.
-    NoChange,
-    /// The files hold a new valid identity: it has been swapped in for future handshakes.
-    Swapped,
-}
-
-impl ReloadOutcome {
-    /// The `result` value the reload metric carries.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::NoChange => "unchanged",
-            Self::Swapped => "swapped",
+    fn resolve(&self, client_hello: rustls::server::ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        let lookup = sni::classify(&client_hello);
+        let sni = self.locked_sni();
+        if let Some(key) = sni::lookup_host(&lookup).and_then(|host| sni.get(&host)) {
+            return Some(Arc::clone(key));
         }
-    }
-}
-
-/// Watches one TLS identity's two files and swaps the listener's certificate when a new valid
-/// pair appears.
-///
-/// The watch is **poll-and-digest**: each pass reads both files, hashes the bytes, and only when
-/// the pair's digest changed does it validate and swap. Certificates change rarely and are written
-/// atomically (rename) by the tools that rotate them, so a poll finds every real change without a
-/// second file-watch stack. A pass whose files fail to read or validate keeps the previous identity
-/// serving and returns that failure as the pass's [`Err`]; the next pass retries on its own.
-#[derive(Debug)]
-pub struct CertReloader {
-    identity: InboundTls,
-    pub(super) resolver: Arc<DynamicCertResolver>,
-    /// The digest of the bytes the last pass saw, so a poll over unchanged files costs a read and
-    /// a hash and nothing else.
-    seen: Mutex<Option<[u8; 32]>>,
-}
-
-impl CertReloader {
-    /// Builds a reloader for one identity over one listener's resolver.
-    ///
-    /// The identity's files were already read and paired when the listener was built, so the
-    /// initial digest is primed from those same bytes the caller passes in.
-    #[must_use]
-    pub fn new(
-        identity: InboundTls,
-        resolver: Arc<DynamicCertResolver>,
-        primed_cert: &[u8],
-        primed_key: &[u8],
-    ) -> Self {
-        let mut hasher = Sha256::new();
-        hasher.update(primed_cert);
-        hasher.update(primed_key);
-        Self {
-            identity,
-            resolver,
-            seen: Mutex::new(Some(hasher.finalize().into())),
-        }
-    }
-
-    /// The identity this reloader watches.
-    #[must_use]
-    pub fn identity(&self) -> &InboundTls {
-        &self.identity
-    }
-
-    /// Runs one watch pass: re-read, compare, and swap when a new valid pair appears.
-    ///
-    /// # Errors
-    /// Returns the failure that made this pass keep the previous identity (a read error or an
-    /// identity error), so the caller can log it; the listener keeps serving either way.
-    pub fn reload(&self) -> Result<ReloadOutcome, ReloadFailure> {
-        let (certificate, key) = read_identity(&self.identity)?;
-        let mut hasher = Sha256::new();
-        hasher.update(&certificate);
-        hasher.update(&key);
-        let digest: [u8; 32] = hasher.finalize().into();
-        if self.locked_seen() == Some(digest) {
-            return Ok(ReloadOutcome::NoChange);
-        }
-        match certified_key(&certificate, &key) {
-            Ok(certified) => {
-                self.resolver.swap(certified);
-                *self
-                    .seen
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(digest);
-                Ok(ReloadOutcome::Swapped)
-            }
-            Err(source) => Err(ReloadFailure {
-                field: source.field(),
-                source: Box::new(source),
-            }),
-        }
-    }
-
-    /// Reads the last-seen digest, recovering a poisoned lock (a poisoned guard still describes
-    /// the last complete pass).
-    fn locked_seen(&self) -> Option<[u8; 32]> {
-        match self.seen.lock() {
-            Ok(guard) => *guard,
-            Err(poisoned) => *poisoned.into_inner(),
-        }
-    }
-}
-
-/// Why one watch pass kept the previous identity.
-#[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
-#[error("`{field}`: {source}")]
-pub struct ReloadFailure {
-    /// The identity file this failure belongs to: `cert_file` or `key_file`.
-    pub field: &'static str,
-    /// The underlying failure, typed so the caller can classify without re-parsing text.
-    #[source]
-    pub source: Box<ServerIdentityError>,
-}
-
-impl From<IdentityReadError> for ReloadFailure {
-    fn from(error: IdentityReadError) -> Self {
-        let field = match error {
-            IdentityReadError::Certificate { .. } => "cert_file",
-            IdentityReadError::Key { .. } => "key_file",
-        };
-        Self {
-            field,
-            source: Box::new(match error {
-                IdentityReadError::Certificate { source } => {
-                    ServerIdentityError::CertificatePem { source }
-                }
-                IdentityReadError::Key { source } => ServerIdentityError::KeyPem { source },
-            }),
-        }
+        Some(self.default.load_full())
     }
 }
 
@@ -398,14 +386,24 @@ impl ServerIdentityError {
 }
 
 impl fmt::Display for InboundTls {
-    /// Prints both paths; they are configuration, not key material.
+    /// Prints the paths; they are configuration, not key material.
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             formatter,
             "certificate {} and key {}",
             self.cert_file.display(),
             self.key_file.display()
-        )
+        )?;
+        for entry in &self.sni {
+            write!(
+                formatter,
+                "; SNI {} certificate {} and key {}",
+                entry.host(),
+                entry.cert_file().display(),
+                entry.key_file().display()
+            )?;
+        }
+        Ok(())
     }
 }
 

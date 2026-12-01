@@ -384,3 +384,9 @@ mod http_tls;
 mod quota_store_section;
 mod runtime;
 mod tls;
+
+// The two faces of a `tls` block that grew past the parent file's budget: the SNI overrides and
+// the client-certificate trust root. Each is one resolution fact per test, sharing the parent
+// module's fixtures through `use super::*`.
+mod client_ca;
+mod sni;

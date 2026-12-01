@@ -115,16 +115,21 @@ impl AffinityTable for RedisAffinityTable {
             source: Box::new(error),
         })?;
         let mut connection = self.connection.clone();
-        redis::cmd("SET")
+        // First-writer-wins: `NX` writes only while the key is absent. A nil reply means another
+        // replica bound this caller first — the goal achieved, so it is answered `Ok` like a
+        // successful write; Redis's own `EX` is the TTL that expires the binding.
+        let written: Option<()> = redis::cmd("SET")
             .arg(&storage_key)
             .arg(bytes)
             .arg("EX")
             .arg(600i64)
-            .query_async::<()>(&mut connection)
+            .arg("NX")
+            .query_async(&mut connection)
             .await
             .map_err(|error| AffinityStoreError::Unavailable {
                 source: Box::new(error),
             })?;
+        let _ = written;
         Ok(())
     }
 }

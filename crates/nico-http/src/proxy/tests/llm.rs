@@ -74,8 +74,12 @@ fn a_provider_route_with_a_published_front_end_has_a_destination() {
         .expect("the front-end resolved the provider");
 
     assert_eq!(
-        chosen,
+        chosen.destination,
         Destination::new(nico_core::Scheme::Http, "127.0.0.1", 9000)
+    );
+    assert!(
+        chosen.client_cert.is_none() && chosen.guard.is_none(),
+        "a provider target supplies no client identity and no member count"
     );
 }
 

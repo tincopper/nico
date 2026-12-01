@@ -106,7 +106,14 @@ pub(crate) async fn run_once(table: &SelectionTable, now: Instant) {
             }
             active.counted_under(fingerprint);
 
-            let result = probe_member(upstream.scheme(), upstream.authority(), member, check).await;
+            let result = probe_member(
+                upstream.scheme(),
+                upstream.authority(),
+                member,
+                check,
+                upstream.client_cert(),
+            )
+            .await;
             emit_probe_metric(
                 metrics::SharedString::from(Arc::clone(upstream.name_handle())),
                 metrics::SharedString::from(Arc::clone(state.id().name_handle())),
@@ -128,6 +135,7 @@ async fn probe_member(
     authority: &str,
     member: &crate::upstream::pools::Member,
     check: &nico_core::HealthCheck,
+    client_cert: Option<&Arc<crate::upstream::tls::ClientCertMaterial>>,
 ) -> ProbeResult {
     let id = member.state().id();
     let timeout = Duration::from_millis(u64::from(check.timeout_ms()));
@@ -138,11 +146,20 @@ async fn probe_member(
     let Some(address) = address.next() else {
         return ProbeResult::Connect;
     };
-    let peer = HttpPeer::new(
+    let mut peer = HttpPeer::new(
         address,
         scheme == nico_core::Scheme::Https,
         authority.to_owned(),
     );
+    // The probe presents the same identity the data plane does: an upstream that requires mTLS
+    // must be probed with the certificate it is served with, or the check would misread a
+    // handshake refusal as a member failure.
+    if let Some(material) = client_cert {
+        peer.client_cert_key = Some(Arc::new(pingora::utils::tls::CertKey::new(
+            material.cert_chain_der().to_vec(),
+            material.key_der().to_vec(),
+        )));
+    }
 
     // The connector is built per probe on purpose: it carries no pooled state, so a check can
     // never reuse a connection a previous probe (or a request) left half-healthy.

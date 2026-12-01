@@ -36,7 +36,7 @@ use crate::{
     error::HttpError,
     upstream::{
         Destination,
-        pools::{MemberId, Selected},
+        pools::{ConnectionGuard, MemberId, Selected},
     },
 };
 
@@ -145,33 +145,81 @@ pub(super) fn peer_ip(session: &Session) -> Option<IpAddr> {
 ///
 /// # Errors
 /// Returns the failure that explains why no destination exists. It is never a fallback: the request
-/// ends with the response the error maps to.
-pub(super) async fn destination(ctx: &mut HttpContext) -> Result<Destination, HttpError> {
-    // A recorded destination is the peer this request connected to, and it belongs to the target it
-    // addressed. An LLM round that moved to another chain member must not reuse it — the head would go
-    // to the endpoint the request just failed on — so a converting route always re-resolves below and
-    // only the front-end's own target can supply the peer.
+/// One resolved attempt: where the peer connects, the identity it presents over TLS, and — when a
+/// fresh member was drawn — the in-flight count held until the attempt ends.
+pub(crate) struct Resolved {
+    /// The destination to connect to, named by the upstream's logical host.
+    pub(crate) destination: Destination,
+    /// The client identity this upstream presents, when the generation published one.
+    pub(crate) client_cert: Option<Arc<crate::upstream::tls::ClientCertMaterial>>,
+    /// The in-flight count of a freshly drawn member, read by tests and by any caller that must
+    /// release the count early. A reused destination was already counted by the attempt that drew
+    /// it, so it carries `None`.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the field is the attempt's own count; \
+        the request path holds it through the context, and no other caller reads it yet"
+        )
+    )]
+    pub(crate) guard: Option<ConnectionGuard>,
+}
+
+impl From<Selected> for Resolved {
+    fn from(selected: Selected) -> Self {
+        Self {
+            destination: selected.destination,
+            client_cert: selected.client_cert,
+            guard: Some(selected.guard),
+        }
+    }
+}
+
+/// Resolves this attempt's target into the peer facts: destination, client identity, count.
+///
+/// A recorded destination is the peer this request connected to, and it belongs to the target it
+/// addressed. An LLM round that moved to another chain member must not reuse it — the head would go
+/// to the endpoint the request just failed on — so a converting route always re-resolves below and
+/// only the front-end's own target can supply the peer. A target supplied outside an upstream pool
+/// carries no client identity of its own; the upstream pool's selection is the only source of one.
+pub(crate) async fn destination(ctx: &mut HttpContext) -> Result<Resolved, HttpError> {
     if let Some(destination) = ctx.destination()
         && ctx.destination_still_describes_the_attempt()
     {
-        return Ok(destination.clone());
+        return Ok(Resolved {
+            destination: destination.clone(),
+            client_cert: None,
+            guard: None,
+        });
     }
     if let Some(llm) = ctx.llm() {
         // The walk selected a target before this hook ran, and that target is the one the head is
         // written to: a fallback's host differs from the route's primary, so reading the route here
         // would send the request back to the endpoint it just failed on.
         if let Some(target) = llm.target() {
-            return Ok(target.destination().clone());
+            return Ok(Resolved {
+                destination: target.destination().clone(),
+                client_cert: None,
+                guard: None,
+            });
         }
-        return Ok(llm.route().destination().clone());
+        return Ok(Resolved {
+            destination: llm.route().destination().clone(),
+            client_cert: None,
+            guard: None,
+        });
     }
 
     // Selected inside a shared borrow of the context, and recorded after it ends: the member's
     // in-flight count has to be held by the context the borrow came from.
     let selected = select_member(ctx).await?;
-    let destination = selected.destination;
     ctx.hold_connection(selected.guard);
-    Ok(destination)
+    Ok(Resolved {
+        destination: selected.destination,
+        client_cert: selected.client_cert,
+        guard: None,
+    })
 }
 
 /// Chooses one member of the upstream this request's route names.

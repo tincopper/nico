@@ -22,9 +22,29 @@ pub(super) fn validate(upstream: &Upstream) -> Result<(), DocumentError> {
     if upstream.port() == 0 {
         return Err(invalid("upstreams[].port", "must be in 1..=65535"));
     }
+    validate_client_cert(upstream)?;
     validate_ejection(upstream)?;
     validate_health_check(upstream)?;
     validate_endpoints(upstream)
+}
+
+/// Checks the upstream's mutual-TLS identity, when the document declared one.
+///
+/// A client certificate is a fact about a TLS handshake: a cleartext upstream never performs one,
+/// so a `tls` block beside `scheme: http` would be configuration that can never act — refused
+/// rather than carried, the same rule that refuses an endpoint with its own scheme.
+fn validate_client_cert(upstream: &Upstream) -> Result<(), DocumentError> {
+    if upstream.client_cert().is_none() {
+        return Ok(());
+    }
+    if upstream.scheme() != crate::config::Scheme::Https {
+        return Err(invalid(
+            "upstreams[].tls",
+            "declares a client certificate, but the upstream's scheme is `http`: a cleartext \
+             upstream has no handshake to present it in",
+        ));
+    }
+    Ok(())
 }
 
 /// Checks one upstream's active health check, when the document enabled one.

@@ -16,6 +16,7 @@ nothing in this repository ever presents them to a peer that matters.
 | `other-root.pem` / `.key` | A second, unrelated root. A process configured with this one does not trust the leaves below. |
 | `localhost.pem` / `.key` | A leaf signed by `test-root`, `CN=localhost`, `subjectAltName = DNS:localhost, IP:127.0.0.1`. |
 | `wrong-name.pem` / `.key` | A leaf signed by `test-root`, `CN=example.invalid`, `subjectAltName = DNS:example.invalid` only: a chain that verifies while the name does not. |
+| `client.pem` / `.key` | A **client** certificate signed by `test-root`, `CN=test-client, O=Nico Test`, no SAN: what a peer presents when a scenario exercises mTLS. |
 
 Every certificate is valid for 100 years from 2026-11-11, so no test depends on the wall clock it
 runs at. They were generated once with `openssl` (3.6) — nothing regenerates them at test time,
@@ -42,4 +43,14 @@ gen_ca test-root "nico test root"
 gen_ca other-root "nico other test root"
 gen_leaf localhost localhost "DNS:localhost,IP:127.0.0.1" test-root
 gen_leaf wrong-name example.invalid "DNS:example.invalid" test-root
+
+gen_client() { # <name> <common name> <issuing CA name>
+  openssl req -new -newkey rsa:2048 -nodes \
+    -keyout "$1.key" -out "$1.csr" -subj "/CN=$2/O=Nico Test"
+  printf 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=clientAuth\n' > "$1.ext"
+  openssl x509 -req -in "$1.csr" -CA "$3.pem" -CAkey "$3.key" -set_serial "0x$(openssl rand -hex 8)" \
+    -out "$1.pem" -days 36500 -extfile "$1.ext"
+  rm -f "$1.csr" "$1.ext"
+}
+gen_client client test-client test-root
 ```

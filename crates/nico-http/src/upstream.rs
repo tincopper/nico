@@ -149,9 +149,16 @@ pub(crate) async fn peer(
     destination: &Destination,
     budget: Duration,
     read_budget: Option<Duration>,
+    client_cert: Option<&Arc<tls::ClientCertMaterial>>,
 ) -> Result<Box<HttpPeer>, HttpError> {
     let address = resolve(destination).await?;
-    Ok(build(destination, address, budget, read_budget))
+    Ok(build(
+        destination,
+        address,
+        budget,
+        read_budget,
+        client_cert,
+    ))
 }
 
 /// Returns the `Host` header value to send upstream: the authority, plus the port when it is not the
@@ -188,17 +195,29 @@ async fn resolve(destination: &Destination) -> Result<SocketAddr, HttpError> {
 /// the service, and a member's address is a machine. A cleartext peer carries it too — `Host`
 /// rewriting and TLS verification both read it — so a later upgrade of the same route to `https`
 /// verifies against the name the operator wrote.
+///
+/// `client_cert` is the identity this upstream presents when the handshake asks for one. It rides
+/// on the peer, not on the process: Pingora's connector reads the field per handshake and builds
+/// that connection's client config from it, so two upstreams with two identities need no
+/// process-level switch.
 fn build(
     destination: &Destination,
     address: SocketAddr,
     budget: Duration,
     read_budget: Option<Duration>,
+    client_cert: Option<&Arc<tls::ClientCertMaterial>>,
 ) -> Box<HttpPeer> {
     let mut peer = HttpPeer::new(
         address,
         destination.scheme() == Scheme::Https,
         destination.authority().to_owned(),
     );
+    if let Some(material) = client_cert {
+        peer.client_cert_key = Some(Arc::new(pingora::utils::tls::CertKey::new(
+            material.cert_chain_der().to_vec(),
+            material.key_der().to_vec(),
+        )));
+    }
     peer.options.connection_timeout = Some(budget);
     // The read budget is the route's first-byte budget when it states one, and the request's own
     // remaining time otherwise. It is a *per-read* bound — pingora sets it once on the session and

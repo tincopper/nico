@@ -22,6 +22,7 @@ fn publish(handle: &HttpStateHandle, snapshot: Arc<RuntimeSnapshot>, chains: Pub
         chains,
         Arc::new(NoLlmRoutes),
         &ExpandedMembers::default(),
+        &UpstreamClientCerts::default(),
     );
 }
 use crate::{
@@ -32,7 +33,7 @@ use crate::{
         FakeLlmRoute, FakeLlmRoutes, LlmCalls, document, llm_context, llm_snapshot, route,
         snapshot, snapshot_with_plugins,
     },
-    upstream::dns::ExpandedMembers,
+    upstream::{dns::ExpandedMembers, pools::UpstreamClientCerts},
 };
 
 /// A plugin with no behaviour: only its name matters here.
@@ -352,6 +353,7 @@ fn a_provider_route_is_served_by_the_front_end_its_generation_published() {
         PublishedChains::empty(),
         llm_plan(),
         &ExpandedMembers::default(),
+        &UpstreamClientCerts::default(),
     );
     let state = handle.current().expect("the state is published");
 
@@ -398,6 +400,7 @@ fn a_held_state_keeps_the_front_ends_its_generation_published() {
         PublishedChains::empty(),
         llm_plan(),
         &ExpandedMembers::default(),
+        &UpstreamClientCerts::default(),
     );
     let held = handle.current().expect("the first state is published");
 
@@ -406,6 +409,7 @@ fn a_held_state_keeps_the_front_ends_its_generation_published() {
         PublishedChains::empty(),
         FakeLlmRoutes::empty(),
         &ExpandedMembers::default(),
+        &UpstreamClientCerts::default(),
     );
 
     assert!(

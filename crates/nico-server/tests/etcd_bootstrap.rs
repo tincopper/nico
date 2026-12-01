@@ -98,7 +98,7 @@ fn an_etcd_bootstrap_builds_a_source_that_loads_the_document() {
     block_on(async {
         let server = MockServer::start().await.expect("the mock etcd starts");
         let endpoint = server.endpoint();
-        server.state().put(b"routes: []");
+        server.state().put(b"nico/config", b"routes: []");
 
         let bootstrap =
             load_bootstrap(&etcd_bootstrap(&format!("    - {endpoint}"), "nico/config"));
@@ -207,7 +207,7 @@ fn an_etcd_bootstrap_with_tls_and_credentials_reads_the_document() {
             .start()
             .await
             .expect("the mock etcd starts");
-        server.state().put(b"routes: []");
+        server.state().put(b"nico/config", b"routes: []");
 
         let directory = tempfile::TempDir::new().expect("temporary directory");
         let (ca_file, password_file) = tls_files(directory.path());
@@ -243,7 +243,7 @@ fn a_tls_source_whose_server_requires_credentials_reports_auth() {
             .start()
             .await
             .expect("the mock etcd starts");
-        server.state().put(b"routes: []");
+        server.state().put(b"nico/config", b"routes: []");
 
         let directory = tempfile::TempDir::new().expect("temporary directory");
         let (ca_file, _password_file) = tls_files(directory.path());
@@ -310,4 +310,59 @@ http:
         nico_core::ErrorCategory::Upstream,
         "an endpoint that did not answer is the dependency's failure, got {error:?}"
     );
+}
+
+/// The affinity adapter's bind is first-writer-wins: the first bind lands, the second — from a
+/// *second table connected to the same server*, the shape two replicas present — is answered but
+/// leaves the first binding standing. The lookup reads the surviving member.
+#[test]
+fn a_shared_affinity_table_keeps_the_first_binder_member() {
+    block_on(async {
+        let server = MockServer::start().await.expect("the mock etcd starts");
+        let endpoint = server.endpoint();
+        let prefix = "nico/session";
+
+        // Two "replicas": two tables, two connections, one server state behind them.
+        let first = nico_quota_storage::affinity::EtcdAffinityTable::connect(
+            std::slice::from_ref(&endpoint),
+            prefix,
+        )
+        .await
+        .expect("the first table connects");
+        let second = nico_quota_storage::affinity::EtcdAffinityTable::connect(
+            std::slice::from_ref(&endpoint),
+            prefix,
+        )
+        .await
+        .expect("the second table connects");
+
+        use nico_http::{AffinityKey, AffinityTable, BoundMember};
+        let key = AffinityKey::from([7_u8; 32]);
+        let member_a = BoundMember {
+            name: "a".into(),
+            address: "10.0.0.1".into(),
+            port: 8080,
+        };
+        let member_b = BoundMember {
+            name: "b".into(),
+            address: "10.0.0.2".into(),
+            port: 8080,
+        };
+
+        first
+            .bind(&key, &member_a, std::time::SystemTime::now())
+            .await
+            .expect("the first bind lands");
+        second
+            .bind(&key, &member_b, std::time::SystemTime::now())
+            .await
+            .expect("the second bind is answered, not an error");
+
+        let bound = second.lookup(&key).await.expect("the lookup answers");
+        assert_eq!(
+            bound.as_ref().map(|member| member.name.as_ref()),
+            Some("a"),
+            "first-writer-wins: the second replica's bind kept the first binding"
+        );
+    });
 }

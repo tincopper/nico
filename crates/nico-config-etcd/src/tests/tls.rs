@@ -65,8 +65,8 @@ async fn tls_server() -> MockServer {
 #[tokio::test]
 async fn a_tls_connection_reads_and_watches() {
     let server = tls_server().await;
-    server.state().put(b"doc-1");
-    server.state().put(b"doc-2");
+    server.state().put(MOCK_KEY.as_bytes(), b"doc-1");
+    server.state().put(MOCK_KEY.as_bytes(), b"doc-2");
     let client = GrpcEtcdClient::connect(
         &[server.endpoint()],
         EtcdConnectOptions::new().with_tls(tls()),
@@ -107,7 +107,7 @@ async fn the_configured_name_is_the_one_verified() {
         .start()
         .await
         .expect("the mock etcd starts");
-    server.state().put(b"doc");
+    server.state().put(MOCK_KEY.as_bytes(), b"doc");
 
     let verified = GrpcEtcdClient::connect(
         &[server.endpoint()],
@@ -144,7 +144,7 @@ async fn the_configured_name_is_the_one_verified() {
 #[tokio::test]
 async fn an_untrusted_root_refuses_the_handshake() {
     let server = tls_server().await;
-    server.state().put(b"doc");
+    server.state().put(MOCK_KEY.as_bytes(), b"doc");
 
     let client = GrpcEtcdClient::connect(
         &[server.endpoint()],
@@ -167,7 +167,7 @@ async fn an_untrusted_root_refuses_the_handshake() {
 #[tokio::test]
 async fn a_plaintext_client_cannot_reach_a_tls_server() {
     let server = tls_server().await;
-    server.state().put(b"doc");
+    server.state().put(MOCK_KEY.as_bytes(), b"doc");
 
     let client = GrpcEtcdClient::connect(&[server.endpoint()], EtcdConnectOptions::new())
         .await
@@ -191,7 +191,7 @@ async fn credentials_are_exchanged_for_a_token_before_a_read() {
         .start()
         .await
         .expect("the mock etcd starts");
-    server.state().put(b"doc");
+    server.state().put(MOCK_KEY.as_bytes(), b"doc");
 
     let client = GrpcEtcdClient::connect(
         &[server.endpoint()],
@@ -243,7 +243,7 @@ async fn a_client_without_credentials_is_refused_by_the_store() {
         .start()
         .await
         .expect("the mock etcd starts");
-    server.state().put(b"doc");
+    server.state().put(MOCK_KEY.as_bytes(), b"doc");
 
     let client = GrpcEtcdClient::connect(
         &[server.endpoint()],

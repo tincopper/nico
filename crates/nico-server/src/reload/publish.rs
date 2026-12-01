@@ -190,6 +190,17 @@ impl Reloader {
             }
         };
 
+        // The client certificates are materialized beside the member expansion, for the same
+        // reason: reading files is I/O, and a document whose upstream identity cannot be produced
+        // is refused with its field named rather than published to fail every handshake. The
+        // last-known-good generation keeps serving.
+        let client_certs = match crate::upstream_cert::materialize(&document) {
+            Ok(certs) => certs,
+            Err(error) => {
+                return Ok(self.refuse(&error, error.category(), "upstream-tls", &version));
+            }
+        };
+
         let generation = self.generation.next()?;
         let llm_routes = llm.route_count();
         self.publish_state(
@@ -203,6 +214,7 @@ impl Reloader {
             plan,
             llm,
             &members,
+            &client_certs,
         );
         self.handle.mark_ready();
         // `mark_ready` clears `degraded`, which a stale snapshot must keep; it does not clear
@@ -247,13 +259,14 @@ impl Reloader {
         plan: PublishedChains,
         llm: Arc<dyn LlmFrontEnds>,
         members: &ExpandedMembers,
+        client_certs: &crate::upstream_cert::UpstreamCerts,
     ) {
         self.handle.store(Arc::clone(&snapshot));
         // Keep a handle on the plan so the report can be emitted after the store, which is the only
         // point at which "published" is true.
         let report = Arc::clone(&llm);
         self.state
-            .publish_with_llm(snapshot, plan, llm.routes(), members);
+            .publish_with_llm(snapshot, plan, llm.routes(), members, client_certs);
         report.log_published();
     }
 

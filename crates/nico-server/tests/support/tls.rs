@@ -29,7 +29,10 @@ use tokio::{
     task::JoinHandle,
     time::timeout,
 };
-use tokio_rustls::{TlsAcceptor, rustls::ServerConfig};
+use tokio_rustls::{
+    TlsAcceptor,
+    rustls::{RootCertStore, ServerConfig, server::WebPkiClientVerifier},
+};
 
 /// Returns the path of one file in the TLS fixture directory.
 pub(crate) fn fixture(name: &str) -> PathBuf {
@@ -141,6 +144,62 @@ impl TlsOrigin {
     }
 
     /// Returns the port routes must name.
+    /// Binds and answers like [`Self::start`], but **requires a client certificate** chaining to
+    /// `client_ca` — the origin-side half of a mutual-TLS scenario. A client whose gateway presents
+    /// no certificate, or one the CA did not sign, fails its handshake here; the observation records
+    /// the refusal so the scenario can tell it from a connection that never arrived.
+    pub(crate) async fn start_requiring_client_cert(
+        certificate: &str,
+        key: &str,
+        client_ca: &str,
+        body: &[u8],
+    ) -> Self {
+        let acceptor = TlsAcceptor::from(Arc::new(server_config_verifying_clients(
+            certificate,
+            key,
+            client_ca,
+        )));
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("the TLS origin binds a loopback port");
+        let port = listener
+            .local_addr()
+            .expect("the origin has an address")
+            .port();
+        let ipv6 = TcpListener::bind(("::1", port)).await.ok();
+
+        let (changed, _receiver) = watch::channel(0u64);
+        let shared = Arc::new(Shared {
+            acceptor,
+            body: body.to_vec(),
+            observation: Mutex::new(Observation::default()),
+            changed,
+        });
+
+        let accept = [Some(listener), ipv6]
+            .into_iter()
+            .flatten()
+            .map(|listener| {
+                let connection = Arc::clone(&shared);
+                tokio::spawn(async move {
+                    loop {
+                        let Ok((stream, _peer)) = listener.accept().await else {
+                            return;
+                        };
+                        let connection = Arc::clone(&connection);
+                        tokio::spawn(async move { connection.serve(stream).await });
+                    }
+                })
+            })
+            .collect();
+
+        Self {
+            port,
+            shared,
+            accept,
+        }
+    }
+
     pub(crate) fn port(&self) -> u16 {
         self.port
     }
@@ -334,6 +393,39 @@ fn server_config(certificate: &str, key: &str) -> ServerConfig {
 
     ServerConfig::builder()
         .with_no_client_auth()
+        .with_single_cert(certificates, key)
+        .expect("the fixture certificate and key match")
+}
+
+/// Builds the origin config of a mutual-TLS scenario: the same identity as [`server_config`],
+/// plus a requirement that every client present a certificate chaining to `client_ca`.
+fn server_config_verifying_clients(certificate: &str, key: &str, client_ca: &str) -> ServerConfig {
+    let mut roots = RootCertStore::empty();
+    let mut ca_reader =
+        BufReader::new(File::open(fixture(client_ca)).expect("the client CA fixture is readable"));
+    for certificate in rustls_pemfile::certs(&mut ca_reader) {
+        roots
+            .add(certificate.expect("the CA fixture is PEM"))
+            .expect("the CA fixture is a usable root");
+    }
+    let verifier = WebPkiClientVerifier::builder(Arc::new(roots))
+        .build()
+        .expect("the CA fixture builds a verifier");
+
+    let mut certificate_reader = BufReader::new(
+        File::open(fixture(certificate)).expect("the certificate fixture is readable"),
+    );
+    let certificates: Vec<_> = rustls_pemfile::certs(&mut certificate_reader)
+        .collect::<Result<_, _>>()
+        .expect("the certificate fixture is PEM");
+    let mut key_reader =
+        BufReader::new(File::open(fixture(key)).expect("the key fixture is readable"));
+    let key = rustls_pemfile::private_key(&mut key_reader)
+        .expect("the key fixture is readable")
+        .expect("the key fixture holds a private key");
+
+    ServerConfig::builder()
+        .with_client_cert_verifier(verifier)
         .with_single_cert(certificates, key)
         .expect("the fixture certificate and key match")
 }

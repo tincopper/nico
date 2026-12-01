@@ -74,6 +74,7 @@ fn select(ctx: &mut HttpContext) -> Destination {
         .expect("the test runtime starts")
         .block_on(destination(ctx))
         .expect("at least one member is available")
+        .destination
 }
 
 /// Selects `requests` times, returning the addresses reached.
@@ -131,6 +132,7 @@ fn an_upstream_with_every_member_ejected_is_refused_as_unreachable() {
         .build()
         .expect("the test runtime starts")
         .block_on(destination(&mut ctx))
+        .map(|resolved| resolved.destination)
         .expect_err("no member may be contacted");
 
     assert!(

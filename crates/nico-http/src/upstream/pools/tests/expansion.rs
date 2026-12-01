@@ -13,7 +13,7 @@ use std::{
 
 use nico_core::Document;
 
-use super::*;
+use super::{UpstreamClientCerts, *};
 use crate::upstream::dns::{MemberResolver, expand_members_with};
 
 /// One endpoint written as a hostname, so a test can state what the resolver answers for it.
@@ -51,7 +51,11 @@ async fn expansion(document: &Document, octets: &[u8]) -> ExpandedMembers {
 async fn a_hostname_member_selects_from_each_address_it_resolved_to() {
     let document = published(HOSTNAME_MEMBER);
     let pools = UpstreamPools::default();
-    let table = pools.publish(&document, &expansion(&document, &[7, 8]).await);
+    let table = pools.publish(
+        &document,
+        &expansion(&document, &[7, 8]).await,
+        &UpstreamClientCerts::default(),
+    );
 
     let members = upstream(&table).members();
     assert_eq!(
@@ -87,12 +91,20 @@ async fn a_hostname_member_selects_from_each_address_it_resolved_to() {
 async fn an_expanded_member_inherits_by_address_across_publications() {
     let document = published(HOSTNAME_MEMBER);
     let pools = UpstreamPools::default();
-    let first = pools.publish(&document, &expansion(&document, &[7, 8]).await);
+    let first = pools.publish(
+        &document,
+        &expansion(&document, &[7, 8]).await,
+        &UpstreamClientCerts::default(),
+    );
     let held = select(upstream(&first));
 
     // The same answers publish the same identities: the machine keeps what the gateway observed
     // about it, however the resolver ordered the answers.
-    let second = pools.publish(&document, &expansion(&document, &[7, 8]).await);
+    let second = pools.publish(
+        &document,
+        &expansion(&document, &[7, 8]).await,
+        &UpstreamClientCerts::default(),
+    );
     assert!(
         Arc::ptr_eq(
             upstream(&first).members()[0].state(),
@@ -103,7 +115,11 @@ async fn an_expanded_member_inherits_by_address_across_publications() {
 
     // An address the name stopped resolving leaves the rotation with its member: the store never
     // guesses which machine replaced it.
-    let third = pools.publish(&document, &expansion(&document, &[9]).await);
+    let third = pools.publish(
+        &document,
+        &expansion(&document, &[9]).await,
+        &UpstreamClientCerts::default(),
+    );
     assert_eq!(upstream(&third).members().len(), 1);
     let forgotten: Vec<String> = pools
         .inherited_ids("api-backend")
@@ -118,7 +134,11 @@ async fn an_expanded_member_inherits_by_address_across_publications() {
     );
 
     // An address the name started resolving again is a fresh member: no history to inherit.
-    let fourth = pools.publish(&document, &expansion(&document, &[7, 8, 9]).await);
+    let fourth = pools.publish(
+        &document,
+        &expansion(&document, &[7, 8, 9]).await,
+        &UpstreamClientCerts::default(),
+    );
     assert_eq!(upstream(&fourth).members().len(), 3);
     let fresh = upstream(&fourth)
         .members()

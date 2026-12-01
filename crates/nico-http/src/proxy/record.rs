@@ -46,10 +46,10 @@ macro_rules! record {
     ($level:expr, $ctx:expr, $message:literal, $($fields:tt)*) => {
         match ($ctx.identity(), $ctx.failed_plugin()) {
             (Some(identity), Some(plugin)) => tracing::event!(
-                $level, authn = %identity.source(), plugin = %plugin, $($fields)* $message
+                $level, authn = %identity.source(), authn.subject = %identity.subject(), plugin = %plugin, $($fields)* $message
             ),
             (Some(identity), None) => tracing::event!(
-                $level, authn = %identity.source(), $($fields)* $message
+                $level, authn = %identity.source(), authn.subject = %identity.subject(), $($fields)* $message
             ),
             (None, Some(plugin)) => tracing::event!(
                 $level, plugin = %plugin, $($fields)* $message
@@ -64,6 +64,7 @@ macro_rules! record {
             (Some(identity), Some(plugin)) => tracing::event!(
                 $level,
                 authn = %identity.source(),
+                authn.subject = %identity.subject(),
                 plugin = %plugin,
                 llm.protocol = %$llm.protocol(),
                 llm.provider = %$llm.provider(),
@@ -74,6 +75,7 @@ macro_rules! record {
             (Some(identity), None) => tracing::event!(
                 $level,
                 authn = %identity.source(),
+                authn.subject = %identity.subject(),
                 llm.protocol = %$llm.protocol(),
                 llm.provider = %$llm.provider(),
                 llm.model = ?$llm.model().unwrap_or_default(),
@@ -107,6 +109,7 @@ macro_rules! record {
             (Some(identity), Some(plugin)) => tracing::event!(
                 $level,
                 authn = %identity.source(),
+                authn.subject = %identity.subject(),
                 plugin = %plugin,
                 llm.protocol = %$llm.protocol(),
                 llm.provider = %$llm.provider(),
@@ -115,6 +118,7 @@ macro_rules! record {
             (Some(identity), None) => tracing::event!(
                 $level,
                 authn = %identity.source(),
+                authn.subject = %identity.subject(),
                 llm.protocol = %$llm.protocol(),
                 llm.provider = %$llm.provider(),
                 $($fields)* $message

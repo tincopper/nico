@@ -72,6 +72,16 @@ pub(super) async fn request_filter(
     if let Some(address) = client_ip {
         ctx.set_client_ip(address);
     }
+    // A verified client certificate is the connection's own authentication fact: the handshake
+    // refused anything that did not chain to the listener's client CA, so reaching this line with
+    // a certificate digest means the certificate was proven. The digest is the subject — a
+    // fingerprint is stable across renewals and carries none of the DN's personal fields — and
+    // `mtls` names the source, so the request log's `authn` attributes the identity without any
+    // new log field. An authenticating plugin still wins: this runs before every chain, and
+    // `set_identity` keeps its first-writer-wins rule.
+    if let Some(fingerprint) = client_cert_fingerprint(session.digest()) {
+        ctx.set_identity(crate::context::Identity::new(fingerprint, "mtls"));
+    }
 
     let framing = Framing::snapshot(session.req_header());
     let verdict = route_request(session, ctx, &state).await;
@@ -178,14 +188,21 @@ pub(super) async fn upstream_peer(
 
     let chosen = destination(ctx).await.map_err(|error| abort(ctx, error))?;
     let read_budget = Some(attempt_read_budget(ctx, budget));
-    let peer = match crate::upstream::peer(&chosen, budget, read_budget).await {
+    let peer = match crate::upstream::peer(
+        &chosen.destination,
+        budget,
+        read_budget,
+        chosen.client_cert.as_ref(),
+    )
+    .await
+    {
         Ok(peer) => peer,
         Err(error) => {
             ctx.member_failed(MemberFailure::Connect, Instant::now());
             return Err(failed_target(ctx, error));
         }
     };
-    ctx.set_destination(chosen);
+    ctx.set_destination(chosen.destination);
     Ok(peer)
 }
 
@@ -253,4 +270,26 @@ pub(super) async fn upstream_request_filter(
     ctx: &mut HttpContext,
 ) -> pingora::Result<()> {
     request_headers::upstream_request_filter(app, session, request, ctx).await
+}
+
+/// Returns the verified client certificate's fingerprint, when the connection presented one.
+///
+/// rustls captures the peer certificate of every handshake it verified into the connection
+/// digest; an empty digest means no certificate was asked for or given, which is the standing
+/// one-sided TLS. The fingerprint is rendered lowercase-hex: stable across certificate renewals
+/// (unlike a subject DN) and free of the DN's personal fields, which is what lets it stand in
+/// logs as the caller's identity.
+fn client_cert_fingerprint(digest: Option<&pingora::protocols::Digest>) -> Option<String> {
+    let digest = digest?;
+    let cert_digest = &digest.ssl_digest.as_ref()?.cert_digest;
+    if cert_digest.is_empty() {
+        return None;
+    }
+    Some(
+        cert_digest
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<Vec<_>>()
+            .join(""),
+    )
 }

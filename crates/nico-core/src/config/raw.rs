@@ -6,7 +6,7 @@
 //! `serde(default)` at document level — a missing section is an error, not an empty one, because a
 //! truncated document must not look like a working configuration.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, path::PathBuf};
 
 use serde::Deserialize;
 
@@ -113,6 +113,31 @@ pub(super) struct RawUpstream {
     /// The upstream's active health check, exactly as written. Absent means the upstream is not
     /// probed; its availability is learned from real requests alone.
     pub(super) health_check: Option<RawHealthCheck>,
+    /// The mutual-TLS identity this upstream presents over TLS, exactly as written. Absent means
+    /// the upstream presents no certificate of its own.
+    pub(super) tls: Option<RawUpstreamTls>,
+}
+
+/// One `upstreams[].tls` block exactly as written: the mutual-TLS facts of the outbound handshake.
+///
+/// The block describes what *this gateway presents* to the upstream — the opposite direction from
+/// the process-level `proxy.tls`, which is what the upstream's handshake is trusted against.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RawUpstreamTls {
+    /// The client certificate the gateway presents when the upstream asks for one.
+    pub(super) client_cert: Option<RawClientCert>,
+}
+
+/// One `client_cert` block exactly as written: the two files of one client identity.
+///
+/// The values are paths, like every file this document names; reading and pairing them is the
+/// publication pipeline's job, and a path that names nothing refuses that publication.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RawClientCert {
+    pub(super) cert_file: PathBuf,
+    pub(super) key_file: PathBuf,
 }
 
 /// One `upstreams[].health_check` entry exactly as written.

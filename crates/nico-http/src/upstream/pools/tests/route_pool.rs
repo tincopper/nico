@@ -11,7 +11,7 @@ use std::{
     time::Instant,
 };
 
-use super::*;
+use super::{UpstreamClientCerts, *};
 use crate::upstream::{
     dns::ExpandedMembers,
     pools::{MemberFailure, MemberOutcome},
@@ -80,6 +80,7 @@ fn published(routes: &str) -> Arc<SelectionTable> {
     UpstreamPools::default().publish(
         &document_with(TWO_UPSTREAMS, routes),
         &ExpandedMembers::default(),
+        &UpstreamClientCerts::default(),
     )
 }
 
@@ -170,6 +171,7 @@ fn an_upstream_with_every_member_ejected_is_not_a_candidate() {
     let table = pools.publish(
         &document_with(TWO_UPSTREAMS, ROUND_ROBIN_ROUTE),
         &ExpandedMembers::default(),
+        &UpstreamClientCerts::default(),
     );
     let pool = table
         .route_pool("api-canary")
@@ -204,7 +206,11 @@ fn an_upstream_with_every_member_ejected_is_not_a_candidate() {
 fn a_pool_keeps_its_rotation_across_a_reload() {
     let pools = UpstreamPools::default();
     let document = document_with(TWO_UPSTREAMS, ROUND_ROBIN_ROUTE);
-    let first = pools.publish(&document, &ExpandedMembers::default());
+    let first = pools.publish(
+        &document,
+        &ExpandedMembers::default(),
+        &UpstreamClientCerts::default(),
+    );
     let first_pool = first
         .route_pool("api-canary")
         .expect("the pool is published");
@@ -215,7 +221,11 @@ fn a_pool_keeps_its_rotation_across_a_reload() {
 
     // The same route republished keeps the rotation the first generation left: a reload is not a
     // restart, and the picker's state is inherited by route identity the way a member's counters are.
-    let second = pools.publish(&document, &ExpandedMembers::default());
+    let second = pools.publish(
+        &document,
+        &ExpandedMembers::default(),
+        &UpstreamClientCerts::default(),
+    );
     let second_pool = second
         .route_pool("api-canary")
         .expect("the pool is republished");

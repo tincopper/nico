@@ -12,7 +12,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use etcd_client::{Client, GetOptions};
+use etcd_client::{Client, Compare, CompareOp, GetOptions, Txn, TxnOp};
 use nico_http::{AffinityKey, AffinityStoreError, AffinityTable, BoundMember};
 use tokio::sync::Mutex;
 
@@ -127,12 +127,24 @@ impl AffinityTable for EtcdAffinityTable {
             source: Box::new(error),
         })?;
         let mut client = self.client.lock().await;
-        client
-            .put(storage_key, bytes, None)
+        // First-writer-wins: the write lands only while the key is still absent (version == 0).
+        // A failed compare means another replica bound this caller first — that is the goal
+        // achieved, not an error, so there is nothing to retry: re-running the transaction would
+        // only spin against a binding that already exists.
+        let txn = Txn::new()
+            .when(vec![Compare::version(
+                storage_key.clone(),
+                CompareOp::Equal,
+                0,
+            )])
+            .and_then(vec![TxnOp::put(storage_key, bytes, None)]);
+        let response = client
+            .txn(txn)
             .await
             .map_err(|error| AffinityStoreError::Unavailable {
                 source: Box::new(error),
             })?;
+        let _ = response.succeeded();
         Ok(())
     }
 }

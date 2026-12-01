@@ -53,6 +53,7 @@ pub mod reload;
 pub mod server;
 mod source_build;
 mod tls_cert_reload;
+mod upstream_cert;
 
 pub use bootstrap::{BootstrapConfig, BootstrapError};
 #[cfg(feature = "llm")]

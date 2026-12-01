@@ -8,10 +8,11 @@
 use std::time::{Duration, SystemTime};
 
 use nico_http::{
-    BudgetKey, BudgetPolicy, BudgetStore, BudgetStoreError, Charge, ChargeId, CheckResult,
+    AffinityTable, BudgetKey, BudgetPolicy, BudgetStore, BudgetStoreError, Charge, ChargeId,
+    CheckResult,
 };
 
-use crate::{fake::FakeBackend, seam::BackendError};
+use crate::{affinity::FakeAffinityBackend, fake::FakeBackend, seam::BackendError};
 
 fn policy(limit: u64, window: u32) -> BudgetPolicy {
     BudgetPolicy {
@@ -212,4 +213,34 @@ async fn a_window_that_expires_across_replicas_resets_for_both() {
         check(&backend, &tenant_key, &policy, later).await,
         Ok(CheckResult::Allowed)
     ));
+}
+
+/// Two "replicas" binding the same caller: the first binder's member wins, the second's write is
+/// answered but keeps nothing — the CAS semantic the shared backends must reproduce.
+#[tokio::test]
+async fn two_replicas_bind_one_caller_and_the_first_binder_wins() {
+    let key: nico_http::AffinityKey = [7_u8; 32];
+    let member = |name: &str| nico_http::BoundMember {
+        name: std::sync::Arc::from(name),
+        address: std::sync::Arc::from("10.0.0.1"),
+        port: 8080,
+    };
+    let first = FakeAffinityBackend::new();
+    let second = FakeAffinityBackend::new();
+
+    AffinityTable::bind(&first, &key, &member("a"), SystemTime::now())
+        .await
+        .expect("the first bind lands");
+    AffinityTable::bind(&second, &key, &member("b"), SystemTime::now())
+        .await
+        .expect("the second bind is answered, not an error");
+
+    let bound = AffinityTable::lookup(&first, &key)
+        .await
+        .expect("the lookup answers");
+    assert_eq!(
+        bound.map(|member| member.name.to_string()).as_deref(),
+        Some("a"),
+        "first-writer-wins: the second replica's write kept the first binding"
+    );
 }

@@ -110,12 +110,23 @@ impl AffinityTable for InProcessAffinityTable {
         member: &BoundMember,
         _now: SystemTime,
     ) -> Result<(), AffinityStoreError> {
-        let bound_at = SystemTime::now();
-        self.lock().put(
+        let now = SystemTime::now();
+        let mut entries = self.lock();
+        // First-writer-wins: a live binding belongs to whoever bound it first. The single lock
+        // makes read-and-keep atomic, which is the property the shared backends reproduce with
+        // their own compare-and-put. An expired binding is as good as absent, so it is replaced —
+        // that is the TTL-out path, not an overwrite.
+        if let Some(entry) = entries.get(key) {
+            if Self::live(entry, self.ttl, now) {
+                return Ok(());
+            }
+            entries.pop_entry(key);
+        }
+        entries.put(
             *key,
             Entry {
                 member: member.clone(),
-                bound_at,
+                bound_at: now,
             },
         );
         Ok(())

@@ -27,7 +27,11 @@ use crate::{
     context::HttpContext,
     error::HttpError,
     test_support::{document_with, request_to, snapshot},
-    upstream::{self, Destination, dns::ExpandedMembers, pools::UpstreamPools},
+    upstream::{
+        self, Destination,
+        dns::ExpandedMembers,
+        pools::{UpstreamClientCerts, UpstreamPools},
+    },
 };
 
 const ROUTE: &str = concat!(
@@ -66,9 +70,11 @@ fn started(snapshot: Arc<RuntimeSnapshot>, path: &str) -> (HttpContext, Instant)
     ctx.begin(&snapshot, &request_to("example.test", path), now);
     // The publication a request reads also carries the members its upstreams select from; a test
     // context built from a snapshot alone gets the one-member list that document describes.
-    ctx.set_selection(
-        UpstreamPools::default().publish(snapshot.document(), &ExpandedMembers::default()),
-    );
+    ctx.set_selection(UpstreamPools::default().publish(
+        snapshot.document(),
+        &ExpandedMembers::default(),
+        &UpstreamClientCerts::default(),
+    ));
     ctx.bind_route(route);
     (ctx, now)
 }
@@ -114,8 +120,8 @@ fn a_document_upstream_becomes_the_destination_the_route_names() {
         .block_on(destination(&mut ctx))
         .expect("the fixture upstream exists");
 
-    assert_eq!(destination.host(), "127.0.0.1");
-    assert_eq!(destination.port(), 8080);
+    assert_eq!(destination.destination.host(), "127.0.0.1");
+    assert_eq!(destination.destination.port(), 8080);
 }
 
 #[test]
@@ -126,14 +132,18 @@ fn a_destination_recorded_by_a_filter_wins_over_the_document() {
     // This is the seam `nico-llm` uses: it resolves the provider target the route named.
     ctx.set_destination(chosen.clone());
 
+    let resolved = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("the test runtime starts")
+        .block_on(destination(&mut ctx))
+        .expect("a recorded destination is used");
     assert_eq!(
-        tokio::runtime::Builder::new_current_thread()
-            .build()
-            .expect("the test runtime starts")
-            .block_on(destination(&mut ctx))
-            .expect("a recorded destination is used"),
-        chosen,
+        resolved.destination, chosen,
         "a policy decision must not be replaced by the fallback it exists to replace"
+    );
+    assert!(
+        resolved.client_cert.is_none() && resolved.guard.is_none(),
+        "a reused destination brings no identity of its own"
     );
     assert_eq!(ctx.destination(), Some(&chosen));
 }
@@ -146,6 +156,7 @@ fn a_provider_target_no_filter_resolved_is_refused_rather_than_guessed() {
         .build()
         .expect("the test runtime starts")
         .block_on(destination(&mut ctx))
+        .map(|resolved| resolved.destination)
         .expect_err("this crate does not know provider semantics");
 
     assert!(
@@ -164,15 +175,17 @@ fn an_upstream_with_no_published_member_is_refused_rather_than_guessed() {
     // A generation that published no member for the upstream the route names. Unreachable through a
     // document — an empty `endpoints` list is refused — and the answer is still the refusal, not an
     // attempt against an address nothing named.
-    ctx.set_selection(
-        UpstreamPools::default()
-            .publish(&document_with("  []", "  []"), &ExpandedMembers::default()),
-    );
+    ctx.set_selection(UpstreamPools::default().publish(
+        &document_with("  []", "  []"),
+        &ExpandedMembers::default(),
+        &UpstreamClientCerts::default(),
+    ));
 
     let error = tokio::runtime::Builder::new_current_thread()
         .build()
         .expect("the test runtime starts")
         .block_on(destination(&mut ctx))
+        .map(|resolved| resolved.destination)
         .expect_err("nothing is available to select");
 
     assert!(
@@ -190,6 +203,7 @@ fn a_context_that_never_began_has_no_destination() {
         .build()
         .expect("the test runtime starts")
         .block_on(destination(&mut HttpContext::default()))
+        .map(|resolved| resolved.destination)
         .expect_err("nothing is routable");
 
     assert!(matches!(error, HttpError::NotReady));
@@ -203,7 +217,7 @@ async fn a_matched_upstream_becomes_a_peer_with_the_remaining_budget() {
         .expect("the fixture upstream exists");
     let budget = ctx.remaining(now).expect("the request has a budget");
 
-    let peer = upstream::peer(&destination, budget, Some(budget))
+    let peer = upstream::peer(&destination.destination, budget, Some(budget), None)
         .await
         .expect("127.0.0.1 resolves");
 
