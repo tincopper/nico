@@ -1127,3 +1127,45 @@ Rebuilt the plugin system around one Plugin interface with five stages and two l
 ### Next Steps
 
 - push 待用户下令;跨副本强一致(CAS)与显式粘性头为后续可选参数
+
+## Session 35: SNI 多证书、双向 mTLS 与跨副本粘性 CAS
+<!-- trellis-session: v=2 fp=sni-mtls-upstream-cas -->
+
+**Date**: 2026-12-01
+**Task**: 11-30-sni-mtls、11-30-mtls-client-auth、12-01-upstream-mtls、12-01-sticky-cas（四任务合一提交）
+**Branch**: `main`
+
+### Summary
+
+一次会话完成四个 TLS/粘性任务。SNI 多证书:tls.sni 按握手主机名精确匹配(ASCII 小写归一,未命中回落默认证书,重复 host 拒绝),DynamicCertResolver 扩为 default ArcSwap + host HashMap,CertReloader 拆 inbound/reload.rs 并整批换装(一个 SHA-256 摘要覆盖全部文件,任一失败整批保持)。入站 mTLS:tls.client_ca_file 经 WebPkiClientVerifier 启用客户端证书验证(rustls ServerConfig.verifier 为 pub(super) 无换装途径,CA 启动期定型与 proxy.tls.ca_file 同语义);验证通过的证书成为 Identity{subject:指纹hex, source:"mtls"},request_filter 读 ssl_digest.cert_digest 注入,插件链之前 first-writer-wins;请求日志新增 authn.subject。上游 mTLS:upstreams[].tls.client_cert 文档层纯引用(ClientCertRef),发布期材料化(upstream_cert.rs,读文件+配对,失败拒绝发布 LKG 保持),HttpPeer.client_cert_key 挂载(connector 每握手动态构建),probe 同挂;出示证书随文档 reload/信任根重启级的口径写入 README;明文 upstream 配 tls 语义拒绝;core upstream.rs 504 超预算拆 upstream/health.rs。粘性 CAS:bind 改 first-writer-wins——etcd Txn create-only(version==0,失败即目标达成无重试)、Redis SET EX NX、进程内与 fake 同规则,契约文档单一定义;mock etcd 升级多键 KV+create-only txn(StoreState HashMap<key,History>、MockKv range 按请求 key、txn one-compare 校验外响亮拒绝),affinity 适配器从不可测变真实 gRPC 覆盖(双连接抢一 server 首绑获胜)。任务全部归档。
+
+### Main Changes
+
+- nico-core:Upstream.client_cert(ClientCertRef 纯引用)、semantic 明文+tls 拒绝、HealthCheck 词表拆 upstream/health.rs(504 行预算)
+- nico-http:inbound/{sni,reload}.rs(SniCert/lookup_host、CertReloader 整批)、InboundTls.client_ca_file、tls/cert.rs(ClientCertMaterial::from_files 配对校验)、Selected/Resolved 携带 client_cert、build/probe 挂 CertKey、record 宏 authn.subject、affinity bind first-writer-wins+契约
+- nico-server:bootstrap sni/client_ca 解析(重复 host/坏 CA 拒绝)、upstream_cert.rs 发布期材料化(publish+startup 两路)、bootstrap/tests 拆 sni.rs+client_ca.rs、request_filter mtls 身份注入
+- nico-quota-storage:affinity/{etcd,redis,fake} first-writer-wins
+- nico-config-etcd:mock server 多键 KV+txn(store.rs 重写、rpc.rs range/txn 实现)
+- fixtures:client.pem/.key(test-root 签发)
+- 测试基建:TlsOrigin::start_requiring_client_cert、Resources::tls_upstream_with_client_cert、TlsClient::connect_with_client_cert
+- E2E 新套件:tls_sni(2 场景)、tls_mtls(3 场景)、tls_upstream 扩展(2 场景)、etcd_bootstrap CAS(1 场景)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `e40d800` | feat(tls+affinity): SNI multi-cert, mutual TLS both directions, first-writer-wins stickiness |
+
+### Testing
+
+- [OK] 全量 cargo test --workspace --all-features 零失败(fmt/clippy --all-features --all-targets、traffic role、文件预算全绿)
+- [OK] 提交时 pre-commit gate 修两处:nightly/stable rustfmt imports 分组冲突(改用 cargo +nightly fmt)、pools/tests.rs 451→538 行超预算(拆 tests/inheritance.rs)
+- [WARN] 全量并行 workspace 测试存在 flaky:三次观察到不同二进制(http_realip/upstream_health/http_g4)20s 端口探测超时,干净树复现,隔离全绿,根因未查
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- push 待用户下令;sticky-cas 归档变更在工作树待提交;后续候选:CRL/OCSP、mtls 授权插件、nacos 配置源(需依赖选型)、并行 flaky 根因
