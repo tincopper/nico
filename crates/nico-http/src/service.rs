@@ -34,7 +34,7 @@ use pingora::{
 };
 use rustls::{
     RootCertStore,
-    pki_types::{CertificateDer, pem::PemObject},
+    pki_types::{CertificateDer, CertificateRevocationListDer, pem::PemObject},
     server::{ResolvesServerCert, WebPkiClientVerifier, danger::ClientCertVerifier},
 };
 
@@ -225,6 +225,14 @@ pub enum ServiceBuildError {
         /// What failed about it.
         reason: std::borrow::Cow<'static, str>,
     },
+    /// The revocation list cannot serve a verifier.
+    #[error("the client CRL `{path}` {reason}")]
+    ClientCrl {
+        /// The configured path (configuration, printed; the bytes never are).
+        path: PathBuf,
+        /// What failed about it.
+        reason: std::borrow::Cow<'static, str>,
+    },
 }
 
 /// Which protocols a TLS listener offers over ALPN.
@@ -333,7 +341,7 @@ pub fn listener_tls_with_reload(
     // certificate and refuses one that does not chain to it; the absence keeps the handshake
     // one-sided, exactly as before this feature existed.
     let verifier = match identity.client_ca_file() {
-        Some(ca_path) => Some(client_cert_verifier(ca_path)?),
+        Some(ca_path) => Some(client_cert_verifier(ca_path, identity.client_crl_file())?),
         None => None,
     };
     if let Some(verifier) = verifier.as_ref() {
@@ -356,7 +364,10 @@ pub fn listener_tls_with_reload(
 /// # Errors
 /// Returns [`ServiceBuildError::ClientCa`] when the file cannot be read, holds no certificate, or
 /// is not a bundle rustls can build a verifier from.
-fn client_cert_verifier(ca_path: &Path) -> Result<Arc<dyn ClientCertVerifier>, ServiceBuildError> {
+fn client_cert_verifier(
+    ca_path: &Path,
+    crl_path: Option<&Path>,
+) -> Result<Arc<dyn ClientCertVerifier>, ServiceBuildError> {
     let certificates =
         CertificateDer::pem_file_iter(ca_path).map_err(|source| ServiceBuildError::ClientCa {
             path: ca_path.to_owned(),
@@ -382,6 +393,36 @@ fn client_cert_verifier(ca_path: &Path) -> Result<Arc<dyn ClientCertVerifier>, S
         });
     }
     let builder = WebPkiClientVerifier::builder(Arc::new(roots));
+    // Revocation checking is opt-in per listener: a configured CRL makes the verifier refuse any
+    // certificate the list names — the same handshake-layer refusal the chain check produces. The
+    // default policies are rustls's own and deliberately conservative: a certificate no CRL covers
+    // is refused (`UnknownStatusPolicy::Deny`), so enabling the check states "the lists answer for
+    // everyone".
+    let builder = match crl_path {
+        Some(crl_path) => {
+            let lists =
+                CertificateRevocationListDer::pem_file_iter(crl_path).map_err(|source| {
+                    ServiceBuildError::ClientCrl {
+                        path: crl_path.to_owned(),
+                        reason: format!("could not be read: {source}").into(),
+                    }
+                })?;
+            let crls = lists.collect::<Result<Vec<_>, _>>().map_err(|source| {
+                ServiceBuildError::ClientCrl {
+                    path: crl_path.to_owned(),
+                    reason: format!("holds an unusable revocation list: {source}").into(),
+                }
+            })?;
+            if crls.is_empty() {
+                return Err(ServiceBuildError::ClientCrl {
+                    path: crl_path.to_owned(),
+                    reason: "contains no revocation list".into(),
+                });
+            }
+            builder.with_crls(crls)
+        }
+        None => builder,
+    };
     let verifier = builder
         .build()
         .map_err(|source| ServiceBuildError::ClientCa {

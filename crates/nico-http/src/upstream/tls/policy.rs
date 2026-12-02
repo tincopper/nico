@@ -15,7 +15,10 @@
 //!   fail at request time with a certificate error that names no configuration field. A bundle with
 //!   no certificate is therefore refused at startup, not accepted and discovered later.
 
-use std::{io, path::PathBuf};
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
 
 use rustls::RootCertStore;
 use rustls_pemfile::Item;
@@ -64,6 +67,19 @@ impl TlsPolicy {
     /// Returns where this policy takes its trust roots from.
     pub(crate) fn root_source(&self) -> &RootSource {
         &self.roots
+    }
+
+    /// Returns the configured bundle's path, when the policy names one.
+    ///
+    /// The probe connectors read this so a check and the data plane verify against the same
+    /// bundle — and a probe never touches the platform store on a host whose keychain walk is
+    /// neither fast nor race-free.
+    #[must_use]
+    pub fn bundle_path(&self) -> Option<&Path> {
+        match &self.roots {
+            RootSource::Platform => None,
+            RootSource::Bundle(path) => Some(path.as_path()),
+        }
     }
 }
 

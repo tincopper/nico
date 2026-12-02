@@ -16,6 +16,7 @@
 //! it is linked into.
 
 use std::{
+    path::Path,
     process::ExitCode,
     sync::{Arc, Mutex, PoisonError},
 };
@@ -237,7 +238,11 @@ pub fn serve_with(
     // atomically; a generation with no checks makes the loop an idle tick.
     server.add_service(background_service(
         "upstream-health",
-        crate::health_service::HealthService::new(Arc::clone(&state), shutdown.clone()),
+        crate::health_service::HealthService::new(
+            Arc::clone(&state),
+            shutdown.clone(),
+            settings.tls().bundle_path().map(Path::to_path_buf),
+        ),
     ));
     // The data plane's TLS listeners may opt into hot reload: the service build hands back the
     // reloaders of every listener whose identity the document marked, paired with the listener

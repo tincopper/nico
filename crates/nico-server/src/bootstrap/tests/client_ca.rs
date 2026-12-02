@@ -127,3 +127,139 @@ fn an_empty_client_ca_file_is_rejected() {
         "the reason states the bundle held nothing: {error}"
     );
 }
+
+/// Renders one `client_crl_file` line for a `tls` block.
+fn client_crl(crl: &Path) -> String {
+    format!("        client_crl_file: {}\n", crl.display())
+}
+
+/// The fixture CA plus the fixture CRL, the pair every revocation scenario configures.
+fn mtls_with_crl(crl: &Path) -> String {
+    format!(
+        "{}{}{}",
+        fixture_identity(),
+        client_ca(&fixture("test-root.pem")),
+        client_crl(crl)
+    )
+}
+
+#[test]
+fn a_client_crl_file_reaches_the_identity() {
+    let entries = listener(
+        "127.0.0.1:8443",
+        &mtls_with_crl(fixture("test-root.crl.pem").as_path()),
+    );
+
+    let bootstrap = launched(&entries).expect("the fixture CRL is a valid list");
+
+    let Listener::Tls { tls, .. } = &bootstrap.http().listeners()[0] else {
+        panic!("the entry is a TLS listener");
+    };
+    assert_eq!(
+        tls.client_crl_file(),
+        Some(fixture("test-root.crl.pem").as_path())
+    );
+}
+
+#[test]
+fn a_client_crl_without_a_client_ca_is_rejected() {
+    let entries = listener(
+        "127.0.0.1:8443",
+        &format!(
+            "{}{}",
+            fixture_identity(),
+            client_crl(fixture("test-root.crl.pem").as_path())
+        ),
+    );
+
+    let error =
+        launched(&entries).expect_err("a revocation list checks certificates no CA has issued");
+
+    assert!(
+        matches!(
+            &error,
+            BootstrapError::InvalidField { field, .. }
+                if field == "http.listeners[0].tls.client_crl_file"
+        ),
+        "expected http.listeners[0].tls.client_crl_file, got {error:?}"
+    );
+    assert!(
+        error.to_string().contains("requires `client_ca_file`"),
+        "the reason names the missing CA: {error}"
+    );
+}
+
+#[test]
+fn an_unreadable_client_crl_is_reported_by_field() {
+    let directory = tempfile::TempDir::new().expect("temporary directory");
+    let entries = listener(
+        "127.0.0.1:8443",
+        &format!(
+            "{}{}{}",
+            fixture_identity(),
+            client_ca(&fixture("test-root.pem")),
+            client_crl(&directory.path().join("absent.crl.pem"))
+        ),
+    );
+
+    let error = launched(&entries).expect_err("the revocation list does not exist");
+
+    assert!(
+        matches!(
+            &error,
+            BootstrapError::InvalidField { field, .. }
+                if field == "http.listeners[0].tls.client_crl_file"
+        ),
+        "expected http.listeners[0].tls.client_crl_file, got {error:?}"
+    );
+}
+
+#[test]
+fn a_client_crl_that_is_not_a_crl_is_rejected() {
+    let directory = tempfile::TempDir::new().expect("temporary directory");
+    let garbage = directory.path().join("bad.crl.pem");
+    std::fs::write(&garbage, b"not a crl").expect("fixture write succeeds");
+    let entries = listener(
+        "127.0.0.1:8443",
+        &format!(
+            "{}{}{}",
+            fixture_identity(),
+            client_ca(&fixture("test-root.pem")),
+            client_crl(&garbage)
+        ),
+    );
+
+    let error = launched(&entries).expect_err("garbage is not a revocation list");
+
+    assert!(
+        matches!(
+            &error,
+            BootstrapError::InvalidField { field, .. }
+                if field == "http.listeners[0].tls.client_crl_file"
+        ),
+        "expected http.listeners[0].tls.client_crl_file, got {error:?}"
+    );
+}
+
+#[test]
+fn an_empty_client_crl_file_is_rejected() {
+    let directory = tempfile::TempDir::new().expect("temporary directory");
+    let empty = directory.path().join("empty.crl.pem");
+    std::fs::write(&empty, b"").expect("fixture write succeeds");
+    let entries = listener(
+        "127.0.0.1:8443",
+        &format!(
+            "{}{}{}",
+            fixture_identity(),
+            client_ca(&fixture("test-root.pem")),
+            client_crl(&empty)
+        ),
+    );
+
+    let error = launched(&entries).expect_err("an empty file checks nothing");
+
+    assert!(
+        error.to_string().contains("contains no revocation list"),
+        "the reason states the file held nothing: {error}"
+    );
+}

@@ -16,7 +16,9 @@ nothing in this repository ever presents them to a peer that matters.
 | `other-root.pem` / `.key` | A second, unrelated root. A process configured with this one does not trust the leaves below. |
 | `localhost.pem` / `.key` | A leaf signed by `test-root`, `CN=localhost`, `subjectAltName = DNS:localhost, IP:127.0.0.1`. |
 | `wrong-name.pem` / `.key` | A leaf signed by `test-root`, `CN=example.invalid`, `subjectAltName = DNS:example.invalid` only: a chain that verifies while the name does not. |
-| `client.pem` / `.key` | A **client** certificate signed by `test-root`, `CN=test-client, O=Nico Test`, no SAN: what a peer presents when a scenario exercises mTLS. |
+| `client.pem` / `.key` | A **client** certificate signed by `test-root`, `CN=test-client, O=Nico Test`, no SAN: what a peer presents when a scenario exercises mTLS. **Revoked** by `test-root.crl.pem`. |
+| `client-valid.pem` / `.key` | A second client certificate signed by `test-root`, `CN=test-client-valid, O=Nico Test`, no SAN: the not-revoked counterpart a revocation scenario admits. |
+| `test-root.crl.pem` | A CRL issued by `test-root` that revokes `client.pem` and nothing else. |
 
 Every certificate is valid for 100 years from 2026-11-11, so no test depends on the wall clock it
 runs at. They were generated once with `openssl` (3.6) — nothing regenerates them at test time,
@@ -53,4 +55,15 @@ gen_client() { # <name> <common name> <issuing CA name>
   rm -f "$1.csr" "$1.ext"
 }
 gen_client client test-client test-root
+gen_client client-valid test-client-valid test-root
+
+# The CRL: revoke client.pem's serial (read it from the certificate), never client-valid's.
+gen_crl() { # <name> <revoked cert> <issuing CA name>
+  mkdir -p .crl-db && touch .crl-db/index.txt && echo 1000 > .crl-db/crlnumber
+  printf '[ ca ]\ndefault_ca = CA_default\n[ CA_default ]\ndatabase = .crl-db/index.txt\ncrlnumber = .crl-db/crlnumber\ndefault_md = sha256\n' > .crl-db/ca.cnf
+  openssl ca -config .crl-db/ca.cnf -revoke "$2" -keyfile "$3.key" -cert "$3.pem"
+  openssl ca -config .crl-db/ca.cnf -gencrl -keyfile "$3.key" -cert "$3.pem" -out "$1.pem" -crldays 36500
+  rm -rf .crl-db
+}
+gen_crl test-root.crl client.pem test-root
 ```

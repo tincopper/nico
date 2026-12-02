@@ -27,12 +27,25 @@ pub(crate) struct HealthService {
     state: Arc<HttpStateHandle>,
     /// The process's one stop signal.
     shutdown: CancellationToken,
+    /// The upstream trust-root bundle the process is configured with, when it names one. Every
+    /// probe connector verifies against the same bundle the data plane reads; a probe without it
+    /// would walk the platform store per pass — on macOS a keychain walk that is both wasteful
+    /// and, under parallel startups, a deadlock candidate.
+    ca_file: Option<std::path::PathBuf>,
 }
 
 impl HealthService {
     /// Builds the service over the publication handle and the process's stop signal.
-    pub(crate) fn new(state: Arc<HttpStateHandle>, shutdown: CancellationToken) -> Self {
-        Self { state, shutdown }
+    pub(crate) fn new(
+        state: Arc<HttpStateHandle>,
+        shutdown: CancellationToken,
+        ca_file: Option<std::path::PathBuf>,
+    ) -> Self {
+        Self {
+            state,
+            shutdown,
+            ca_file,
+        }
     }
 
     /// Runs until shutdown: tick, hand due members to the probe executor, repeat.
@@ -56,7 +69,7 @@ impl HealthService {
             let current = self.state.current();
             let table = current.as_ref().map(|state| state.selection());
             if let Some(table) = table {
-                crate::health_service::run_pass(&table).await;
+                crate::health_service::run_pass(&table, self.ca_file.as_deref()).await;
             }
         }
     }
@@ -73,8 +86,8 @@ impl HealthService {
 const DEFAULT_TICK: Duration = Duration::from_secs(1);
 
 /// One pass over one generation's members, shared by the loop and the tests.
-async fn run_pass(table: &nico_http::SelectionTable) {
-    nico_http::run_health_pass(table, std::time::Instant::now()).await;
+async fn run_pass(table: &nico_http::SelectionTable, ca_file: Option<&std::path::Path>) {
+    nico_http::run_health_pass(table, std::time::Instant::now(), ca_file).await;
 }
 
 #[async_trait]

@@ -28,8 +28,8 @@ use support::{
         RunningServer, free_port, log,
         resources::{Resources, Route},
         source::TestSource,
-        tls_bootstrap::write_bootstrap_tls_mtls,
-        upstream::MockUpstream,
+        tls_bootstrap::{write_bootstrap_tls_mtls, write_bootstrap_tls_mtls_with_crl},
+        upstream::{MockUpstream, Reply},
     },
     inbound_tls::TlsClient,
     tls::fixture,
@@ -225,6 +225,81 @@ async fn a_client_certificate_from_another_root_is_refused_at_the_handshake() {
         0,
         "an unverified client cannot reach the origin: {}",
         upstream.observation().summary()
+    );
+
+    let _code = server.cancel_and_join().await;
+}
+
+/// A listener that checks revocations: the CRL names the `client` fixture's certificate, so that
+/// identity — which completed the handshake before revocation checking existed — is now refused,
+/// while a certificate the CRL does not name completes it.
+#[tokio::test(flavor = "current_thread")]
+async fn a_revoked_client_certificate_is_refused_at_the_handshake() {
+    let directory = tempfile::TempDir::new().expect("temporary directory");
+    let port = free_port();
+    write_bootstrap_tls_mtls_with_crl(
+        directory.path(),
+        port,
+        &fixture("localhost.pem"),
+        &fixture("localhost.key"),
+        &fixture("test-root.pem"),
+        Some(&fixture("test-root.crl.pem")),
+    );
+
+    let upstream = MockUpstream::start(Reply::Body {
+        body: b"api".to_vec(),
+        chunk: usize::MAX,
+    })
+    .await;
+    let document = Resources::new()
+        .upstream("api", upstream.address())
+        .route(Route::new("api", "/api/", "api"))
+        .render();
+    let source = TestSource::with_document(&document);
+    let server = RunningServer::start(directory.path(), source).await;
+
+    // The revoked identity: the handshake refuses it — the caller sees an unreachable peer, the
+    // same shape a chain failure produces, because the refusal is a TLS one.
+    let refused = TlsClient::connect_with_client_cert(
+        server.address(),
+        "localhost",
+        &fixture("test-root.pem"),
+        &[&b"http/1.1"[..]],
+        Some((&fixture("client.pem"), &fixture("client.key"))),
+    )
+    .await;
+    let exchange = match refused {
+        Err(_) => None,
+        Ok(mut client) => Some(client.get(UNROUTED, "localhost").await),
+    };
+    assert!(
+        !matches!(exchange, Some(Ok(_))),
+        "a revoked client certificate must not complete an exchange"
+    );
+
+    // A certificate the CRL does not name completes the same handshake: the check refuses the
+    // listed identity, not the mechanism.
+    let mut admitted = TlsClient::connect_with_client_cert(
+        server.address(),
+        "localhost",
+        &fixture("test-root.pem"),
+        &[&b"http/1.1"[..]],
+        Some((&fixture("client-valid.pem"), &fixture("client-valid.key"))),
+    )
+    .await
+    .expect("a certificate the CRL does not revoke completes the handshake");
+    let response = admitted
+        .get_with_header(
+            "/api/items",
+            "localhost",
+            Some(("x-request-id", "mtls-crl-ok")),
+        )
+        .await
+        .expect("the admitted connection carries a request");
+    assert!(
+        response.starts_with(b"HTTP/1.1 200"),
+        "the route answers over the revocation-checked connection: {:?}",
+        String::from_utf8_lossy(&response[..response.len().min(200)])
     );
 
     let _code = server.cancel_and_join().await;

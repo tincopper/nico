@@ -126,7 +126,7 @@ pub use error::{
 };
 pub use inbound::{
     CertReloader, InboundTls, ReloadOutcome, ServerIdentityError, SniCert, validate_client_ca,
-    validate_server_identity,
+    validate_client_crl, validate_server_identity,
 };
 pub use plugin::{
     LogLevel, Outcome, Plugin, PluginBuildError, PluginChain, PluginContext, PluginEntry,
@@ -139,8 +139,12 @@ pub use proxy::HttpApp;
 /// The one call nico-server's upstream-health service makes: the data plane owns the state
 /// machines and the probe transport, the server owns the loop and the shutdown. A pass over a
 /// generation with no checks does nothing.
-pub async fn run_health_pass(table: &SelectionTable, now: std::time::Instant) {
-    upstream::pools::probe::run_once(table, now).await
+pub async fn run_health_pass(
+    table: &SelectionTable,
+    now: std::time::Instant,
+    ca_file: Option<&std::path::Path>,
+) {
+    upstream::pools::probe::run_once(table, now, ca_file).await
 }
 
 pub use quota::{

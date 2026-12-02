@@ -176,10 +176,27 @@ pub(crate) fn write_bootstrap_tls_mtls(
     key_file: &Path,
     client_ca_file: &Path,
 ) -> BootstrapConfig {
-    let listeners = format!(
-        "  listeners:\n{}        client_ca_file: {}\n",
-        tls_entry(port, cert_file, key_file),
-        client_ca_file.display(),
-    );
+    write_bootstrap_tls_mtls_with_crl(directory, port, cert_file, key_file, client_ca_file, None)
+}
+
+/// The mutual-TLS bootstrap with an optional client revocation list: `Some` makes the listener
+/// refuse any certificate the CRL names, the same handshake-layer refusal the chain check produces.
+pub(crate) fn write_bootstrap_tls_mtls_with_crl(
+    directory: &Path,
+    port: u16,
+    cert_file: &Path,
+    key_file: &Path,
+    client_ca_file: &Path,
+    client_crl_file: Option<&Path>,
+) -> BootstrapConfig {
+    let mut block = tls_entry(port, cert_file, key_file);
+    block.push_str(&format!(
+        "        client_ca_file: {}\n",
+        client_ca_file.display()
+    ));
+    if let Some(crl) = client_crl_file {
+        block.push_str(&format!("        client_crl_file: {}\n", crl.display()));
+    }
+    let listeners = format!("  listeners:\n{block}");
     write_and_load(directory, &render(directory, &listeners, ""))
 }

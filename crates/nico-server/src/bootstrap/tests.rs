@@ -40,6 +40,9 @@ fn load_document(document: &str) -> Result<BootstrapConfig, BootstrapError> {
     let directory = tempfile::TempDir::new().expect("temporary directory");
     let path = directory.path().join("bootstrap.yaml");
     std::fs::write(&path, document).expect("fixture write succeeds");
+    if std::env::var("NICO_DUMP_DOC").is_ok() {
+        std::fs::write("/tmp/last_doc.yaml", document).expect("dump succeeds");
+    }
     BootstrapConfig::load(&path)
 }
 

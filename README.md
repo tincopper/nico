@@ -165,6 +165,7 @@ http:                    # 必填；一个条目 = 一个 listener
     #     key_file: /etc/nico/tls/key.pem
     #     # reload: true          # 可选；文件变更且新身份可用时原子换装，缺省 false
     #     # client_ca_file: /etc/nico/tls/client-ca.pem   # 可选；存在即启用 mTLS（重启级变更）
+    #     # client_crl_file: /etc/nico/tls/client-crl.pem # 可选；吊销检查（须与 client_ca_file 成对）
     #     # sni:                  # 可选；同一 listener 按握手 SNI 名追加证书（SNI 多证书）
     #     #   - host: api.example.com
     #     #     cert_file: /etc/nico/tls/api.pem
@@ -220,6 +221,9 @@ session_store:          # 可选；省略整段 = 粘性表留在进程内（单
   subject 为证书 SHA-256 指纹（不含 DN 个人信息）——请求日志以 `authn=mtls`、`authn.subject=<指纹>`
   记录；认证插件仍可按 first-writer-wins 覆盖该身份。客户端 CA 与上游信任根同为**启动期定型**：
   改 CA 需要重启，`reload` 不重读它。证书字节、私钥与完整 DN 不进任何日志。
+- `tls.client_crl_file` 启用**吊销检查**（须与 `client_ca_file` 成对，单独出现是配置错误）：CRL
+  点名的证书在握手层拒绝；未点名（但 CRL 覆盖的证书集合之外）的证书同样拒绝——rustls 的保守
+  语义是"检查开启后 CRL 回答谁能连"，partial CRL 静默放行会漏掉被吊销者。同为启动期定型。
 - `tls` 块是**本 listener 出示的身份**；`proxy.tls` 是**上游**握手的信任根，两个方向两个名字。
 - `http.h2c` 是段级事实：作用于全部明文条目。只有 TLS 条目时写 `h2c: true` 是启动错误 —— 一个
   listener 只有一种传输，这个开关没有作用对象（TLS listener 走 ALPN 协商 HTTP/2，不受影响）。
@@ -1013,7 +1017,8 @@ scripts/gates/       git hook 背后的检查
   `tls.reload: true` 开启证书热加载/轮换（文件变更原子换装，验证失败保持旧身份）；`tls.sni` 支持
   SNI 多证书（同一 listener 按握手主机名精确匹配追加证书，未匹配名字回落默认证书，host 重复是
   配置错误）；`tls.client_ca_file` 支持 mTLS（客户端证书验证 + `authn=mtls` 身份，客户端 CA
-  与上游信任根同为重启级变更）；同一端口上自动识别明文与 TLS 暂未实现；需要这些能力时仍在前面
+  与上游信任根同为重启级变更）与 `tls.client_crl_file` 吊销检查（须与 client_ca_file 成对）；
+  同一端口上自动识别明文与 TLS 暂未实现；需要这些能力时仍在前面
   放代理。上游方向直接支持 `https`（见 `proxy.tls.ca_file`）。
 
 从 nginx 迁移的逐项对照、会改变请求行为的写法和检查清单见

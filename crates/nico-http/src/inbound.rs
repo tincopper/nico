@@ -20,14 +20,16 @@ use std::{
 use arc_swap::ArcSwap;
 use rustls::{
     ServerConfig,
-    pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
+    pki_types::{CertificateDer, PrivateKeyDer},
     server::ResolvesServerCert,
     sign::CertifiedKey,
 };
 
+mod client_ca;
 mod reload;
 mod sni;
 
+pub use client_ca::{validate_client_ca, validate_client_crl};
 pub use reload::{CertReloader, ReloadFailure, ReloadOutcome};
 pub use sni::{SniCert, SniLookup};
 
@@ -49,6 +51,9 @@ pub struct InboundTls {
     /// The trust root client certificates must chain to. `None` is the standing behaviour: no
     /// client certificate is requested, and the handshake proves only the server's identity.
     client_ca_file: Option<PathBuf>,
+    /// The revocation list client certificates are checked against. `None` is the standing
+    /// behaviour: no revocation check, every chain-valid certificate is admitted.
+    client_crl_file: Option<PathBuf>,
     /// Whether the deployment asked for this identity's files to be watched and swapped at
     /// runtime. `false` is the standing behaviour: the bytes are read once and never again.
     reload: bool,
@@ -63,6 +68,7 @@ impl InboundTls {
             key_file,
             sni: Vec::new(),
             client_ca_file: None,
+            client_crl_file: None,
             reload: false,
         }
     }
@@ -91,6 +97,30 @@ impl InboundTls {
     pub fn with_client_ca_option(mut self, ca_file: Option<PathBuf>) -> Self {
         self.client_ca_file = ca_file;
         self
+    }
+
+    /// The optional form of [`Self::with_client_crl`].
+    #[must_use]
+    pub fn with_client_crl_option(mut self, crl_file: Option<PathBuf>) -> Self {
+        self.client_crl_file = crl_file;
+        self
+    }
+
+    /// Checks client certificates against `crl_file` in addition to the chain. Present means the
+    /// deployment states who may still connect; a certificate the CRL revokes is refused at the
+    /// handshake, exactly like one the chain cannot verify. Without a client CA the list has
+    /// nothing to check, which is the caller's configuration mistake.
+    #[must_use]
+    pub fn with_client_crl(mut self, crl_file: PathBuf) -> Self {
+        self.client_crl_file = Some(crl_file);
+        self
+    }
+
+    /// Returns the revocation list client certificates are checked against, when one is
+    /// configured.
+    #[must_use]
+    pub fn client_crl_file(&self) -> Option<&Path> {
+        self.client_crl_file.as_deref()
     }
 
     /// Marks this identity's files as watched: the reloader re-reads them and swaps the listener's
@@ -140,6 +170,7 @@ impl InboundTls {
             key_file: self.key_file.clone(),
             sni: Vec::new(),
             client_ca_file: self.client_ca_file.clone(),
+            client_crl_file: self.client_crl_file.clone(),
             reload: self.reload,
         };
         std::iter::once(default).chain(self.sni.iter().map(|entry| InboundTls {
@@ -147,35 +178,10 @@ impl InboundTls {
             key_file: entry.key_file().to_path_buf(),
             sni: Vec::new(),
             client_ca_file: self.client_ca_file.clone(),
+            client_crl_file: self.client_crl_file.clone(),
             reload: self.reload,
         }))
     }
-}
-
-/// Checks that `pem` is a usable client-certificate trust root.
-///
-/// The bootstrap runs this while reading a `tls.client_ca_file`, so a document that passes cannot
-/// fail again at listener assembly: the wording here is the same the verifier builder would
-/// produce, from the crate that knows which parse that builder performs. One reason covers every
-/// unusable shape — unreadable PEM, no certificate, a bundle rustls rejects — and none of them
-/// names a PEM section.
-///
-/// # Errors
-/// Returns the reason the bundle cannot serve, for the caller's field error to carry.
-pub fn validate_client_ca(pem: &[u8]) -> Result<(), String> {
-    let certificates = rustls::pki_types::CertificateDer::pem_slice_iter(pem)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| format!("is not a readable certificate bundle: {error}"))?;
-    if certificates.is_empty() {
-        return Err("contains no certificate".into());
-    }
-    let mut roots = rustls::RootCertStore::empty();
-    for certificate in certificates {
-        roots
-            .add(certificate)
-            .map_err(|error| format!("is not a usable trust root: {error}"))?;
-    }
-    Ok(())
 }
 
 /// Why a certificate chain and private key cannot serve a TLS listener.

@@ -30,6 +30,8 @@ pub(super) struct RawTlsIdentity {
     sni: Option<Vec<RawSniCert>>,
     /// The trust root client certificates must chain to; present means mutual TLS.
     client_ca_file: Option<PathBuf>,
+    /// The revocation list client certificates are checked against; requires `client_ca_file`.
+    client_crl_file: Option<PathBuf>,
     /// Opt-in hot reload: absent means the identity is read once at startup.
     reload: Option<bool>,
 }
@@ -155,9 +157,40 @@ impl RawTlsIdentity {
             }
             None => None,
         };
+        // The revocation list is a fact *about* client certificates: without the CA that issued
+        // them there is nothing to check, so a lone `client_crl_file` is a configuration error
+        // rather than a list the process would quietly forget.
+        let client_crl_file = match self
+            .client_crl_file
+            .as_ref()
+            .filter(|path| !path.as_os_str().is_empty())
+        {
+            Some(path) => {
+                if client_ca_file.is_none() {
+                    return Err(invalid(
+                        field,
+                        "client_crl_file",
+                        "requires `client_ca_file`: a revocation list checks certificates a \
+                         client CA has issued, and no CA is configured",
+                    ));
+                }
+                let bytes = fs::read(path).map_err(|source| {
+                    invalid(
+                        field,
+                        "client_crl_file",
+                        format!("could not be read: {source}"),
+                    )
+                })?;
+                nico_http::validate_client_crl(&bytes)
+                    .map_err(|reason| invalid(field, "client_crl_file", reason))?;
+                Some(path.clone())
+            }
+            None => None,
+        };
         Ok(InboundTls::from_bootstrap(cert_file, key_file)
             .with_sni(sni)
             .with_client_ca_option(client_ca_file)
+            .with_client_crl_option(client_crl_file)
             .with_reload(self.reload.unwrap_or(false)))
     }
 }

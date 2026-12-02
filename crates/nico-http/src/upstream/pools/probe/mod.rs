@@ -79,7 +79,11 @@ impl ProbeResult {
 #[cfg(test)]
 mod tests;
 
-pub(crate) async fn run_once(table: &SelectionTable, now: Instant) {
+pub(crate) async fn run_once(
+    table: &SelectionTable,
+    now: Instant,
+    ca_file: Option<&std::path::Path>,
+) {
     for upstream in table.iter_upstreams() {
         let Some(check) = upstream.health_check() else {
             continue;
@@ -112,6 +116,7 @@ pub(crate) async fn run_once(table: &SelectionTable, now: Instant) {
                 member,
                 check,
                 upstream.client_cert(),
+                ca_file,
             )
             .await;
             emit_probe_metric(
@@ -136,6 +141,7 @@ async fn probe_member(
     member: &crate::upstream::pools::Member,
     check: &nico_core::HealthCheck,
     client_cert: Option<&Arc<crate::upstream::tls::ClientCertMaterial>>,
+    ca_file: Option<&std::path::Path>,
 ) -> ProbeResult {
     let id = member.state().id();
     let timeout = Duration::from_millis(u64::from(check.timeout_ms()));
@@ -162,8 +168,19 @@ async fn probe_member(
     }
 
     // The connector is built per probe on purpose: it carries no pooled state, so a check can
-    // never reuse a connection a previous probe (or a request) left half-healthy.
-    let connector = pingora::connectors::http::Connector::new(None);
+    // never reuse a connection a previous probe (or a request) left half-healthy. Its options
+    // carry the process's `ca_file` when one is configured: a probe without them would read the
+    // *platform* trust store on every pass — on macOS a keychain walk that is both wasteful and,
+    // under parallel startups, a deadlock candidate — while the connector the data plane uses
+    // reads the configured bundle. Same roots, same store, one definition.
+    let connector = pingora::connectors::http::Connector::new(ca_file.map(|path| {
+        pingora::connectors::ConnectorOptions {
+            ca_file: Some(path.display().to_string()),
+            ..pingora::connectors::ConnectorOptions::from_server_conf(
+                &pingora::server::configuration::ServerConf::default(),
+            )
+        }
+    }));
     let connected = tokio::time::timeout(timeout, connector.get_http_session(&peer)).await;
     let (mut session, _reused) = match connected {
         // The check's budget ran out: a timeout, not the member's fault classification.
