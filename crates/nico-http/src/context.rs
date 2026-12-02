@@ -117,6 +117,9 @@ pub struct HttpContext {
     rewrite: Option<(Arc<str>, Arc<str>)>,
     /// The client's original `Host`, captured before automatic upstream rewriting.
     client_host: Option<Arc<str>>,
+    /// The value of a route pool's explicit sticky header, captured once per request. The raw
+    /// value is a key input only: it never reaches a log line.
+    sticky_value: Option<Arc<str>>,
     error: Option<HttpError>,
     global: Option<PluginChain>,
     route_chain: Option<PluginChain>,
@@ -206,6 +209,12 @@ impl HttpContext {
         self.snapshot.as_ref().map(|snapshot| snapshot.generation())
     }
 
+    /// Writes the route id directly, for tests that derive keys from one without a document.
+    #[cfg(test)]
+    pub(crate) fn set_route_id_for_test(&mut self, id: &str) {
+        self.route_id = Some(Arc::from(id));
+    }
+
     /// Returns the matched route id, for logging.
     #[must_use]
     pub fn route_id(&self) -> Option<&str> {
@@ -234,6 +243,20 @@ impl HttpContext {
         if self.client_host.is_none() {
             self.client_host = Some(Arc::from(host));
         }
+    }
+
+    /// Captures the explicit sticky value a request presented, when it presented one.
+    ///
+    /// Written once per request by the hook that runs before selection; the sticky key derivation
+    /// reads it afterwards. A later capture with a different value cannot happen — the header is
+    /// read from the one request head.
+    pub(crate) fn capture_sticky_value(&mut self, value: Option<&str>) {
+        self.sticky_value = value.map(Arc::from);
+    }
+
+    /// Returns the explicit sticky value this request presented, when it did.
+    pub(crate) fn sticky_value(&self) -> Option<&str> {
+        self.sticky_value.as_deref()
     }
 
     /// Returns the client's original `Host`, when it sent one.

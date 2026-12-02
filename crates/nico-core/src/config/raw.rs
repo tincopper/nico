@@ -209,6 +209,8 @@ pub(super) struct RawRoute {
     pub(super) providers_sticky: Option<bool>,
     /// 粘性 TTL 覆盖（毫秒）。Absent means the global default (600s).
     pub(super) providers_sticky_ttl_ms: Option<u32>,
+    /// 显式会话标识头（provider pool 用）：请求携带该头时以其值做粘性键。
+    pub(super) providers_sticky_header: Option<String>,
     /// The upstream pool, when the route distributes across several upstreams.
     ///
     /// Mutually exclusive with `upstream`; absent means the single-target forms above. `Some([])` is
@@ -220,6 +222,8 @@ pub(super) struct RawRoute {
     pub(super) upstream_sticky: Option<bool>,
     /// 粘性 TTL 覆盖（毫秒）。Absent means the global default (600s).
     pub(super) upstream_sticky_ttl_ms: Option<u32>,
+    /// 显式会话标识头（upstream pool 用）：请求携带该头时以其值做粘性键。
+    pub(super) upstream_sticky_header: Option<String>,
     /// Whether the upstream response is buffered before it is written to the client. Absent means
     /// `true`, the shape nginx's `proxy_buffering` defaults to: the response is drained from the
     /// upstream as fast as it arrives, decoupling a slow client from the origin.

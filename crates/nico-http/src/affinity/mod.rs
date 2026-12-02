@@ -111,13 +111,24 @@ pub trait AffinityTable: Send + Sync + fmt::Debug {
     ) -> Result<(), AffinityStoreError>;
 }
 
-/// Derives the sticky key of one request: the authenticated identity when it has one (tenant
-/// included in the mix), the client's address otherwise, the route always. A request with neither
-/// an identity nor an address (a Unix-socket peer in a test) yields `None` — inventing a key would
-/// pile every such caller onto one member.
+/// Derives the sticky key of one request, by the most specific caller fact available.
+///
+/// `sticky_value` — the value of a pool's configured explicit session header — comes first when
+/// the request carried one: it is the deployment's own answer to "who is this session". An
+/// authenticated identity is next (tenant included in the mix), the client's address last, and the
+/// route is always in the mix. Each source hashes into its own domain, so a header value and a
+/// subject with the same text are two callers. A request with neither a header value, an identity
+/// nor an address (a Unix-socket peer in a test) yields `None` — inventing a key would pile every
+/// such caller onto one member.
 #[must_use]
-pub fn sticky_key(ctx: &crate::context::HttpContext) -> Option<AffinityKey> {
+pub fn sticky_key(
+    ctx: &crate::context::HttpContext,
+    sticky_value: Option<&str>,
+) -> Option<AffinityKey> {
     let route = ctx.route_id().unwrap_or_default();
+    if let Some(value) = sticky_value.filter(|value| !value.is_empty()) {
+        return Some(mix_key(route, value, b'H'));
+    }
     if let Some(identity) = ctx.identity() {
         let caller = match identity.tenant() {
             Some(tenant) => format!("{tenant}\u{1f}{}", identity.subject()),

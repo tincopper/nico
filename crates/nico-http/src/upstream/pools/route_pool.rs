@@ -22,6 +22,8 @@ pub(crate) struct RoutePoolState {
     strategy: PoolStrategy,
     /// Whether this pool's requests stick to the member they were last served by.
     sticky: bool,
+    /// The explicit session header the pool keys on, when the document declared one.
+    sticky_header: Option<Arc<str>>,
     /// The TTL override, when the document wrote one.
     sticky_ttl_ms: Option<u32>,
     /// The upstream names in document order — the member set the strategy reads.
@@ -39,6 +41,11 @@ impl RoutePoolState {
     /// Returns whether this pool's requests stick to their last-serving member.
     pub(crate) fn sticky(&self) -> bool {
         self.sticky
+    }
+
+    /// Returns the explicit session header this pool keys on, when the document declared one.
+    pub(crate) fn sticky_header(&self) -> Option<&str> {
+        self.sticky_header.as_deref()
     }
 }
 
@@ -84,6 +91,7 @@ impl RoutePoolState {
             weights,
             picker,
             sticky: pool.sticky(),
+            sticky_header: pool.sticky_header().map(Arc::from),
             sticky_ttl_ms: pool.sticky_ttl_ms(),
         }
     }

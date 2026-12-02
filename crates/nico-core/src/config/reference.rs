@@ -149,9 +149,11 @@ fn resolve(
         providers: raw_pool,
         providers_sticky,
         providers_sticky_ttl_ms,
+        providers_sticky_header,
         upstreams: raw_upstream_pool,
         upstream_sticky,
         upstream_sticky_ttl_ms,
+        upstream_sticky_header,
         rewrite_prefix: raw_rewrite,
         proxy_buffering,
         max_buffer_size: raw_max_buffer,
@@ -207,6 +209,7 @@ fn resolve(
             strategy,
             providers_sticky.unwrap_or(false),
             providers_sticky_ttl_ms,
+            providers_sticky_header,
             providers,
         )?;
         // The route's single target is the pool's first member, so every rule that already asks
@@ -228,6 +231,7 @@ fn resolve(
             strategy,
             upstream_sticky.unwrap_or(false),
             upstream_sticky_ttl_ms,
+            upstream_sticky_header,
             upstreams,
         )?;
         // The same first-member rule as a provider pool: the route's target is the pool's head, so

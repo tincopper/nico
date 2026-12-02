@@ -21,6 +21,7 @@ pub(super) fn resolve_upstream_pool(
     strategy: Option<PoolStrategy>,
     sticky: bool,
     sticky_ttl_ms: Option<u32>,
+    sticky_header: Option<String>,
     upstreams: &HashSet<&str>,
 ) -> Result<UpstreamPool, DocumentError> {
     if raw.is_empty() {
@@ -52,6 +53,7 @@ pub(super) fn resolve_upstream_pool(
         strategy.unwrap_or_default(),
         sticky,
         sticky_ttl_ms,
+        sticky_header.map(Into::into),
     ))
 }
 
@@ -62,6 +64,7 @@ pub(super) fn resolve_pool(
     strategy: Option<PoolStrategy>,
     sticky: bool,
     sticky_ttl_ms: Option<u32>,
+    sticky_header: Option<String>,
     providers: &HashSet<&str>,
 ) -> Result<Pool, DocumentError> {
     if raw.is_empty() {
@@ -92,5 +95,6 @@ pub(super) fn resolve_pool(
         strategy.unwrap_or_default(),
         sticky,
         sticky_ttl_ms,
+        sticky_header.map(Into::into),
     ))
 }

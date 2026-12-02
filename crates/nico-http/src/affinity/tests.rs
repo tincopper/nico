@@ -2,7 +2,8 @@
 
 use std::time::{Duration, SystemTime};
 
-use super::{AffinityKey, AffinityTable, BoundMember, InProcessAffinityTable};
+use super::{AffinityKey, AffinityTable, BoundMember, InProcessAffinityTable, sticky_key};
+use crate::context::HttpContext;
 
 fn key(seed: u8) -> AffinityKey {
     let mut k = [0u8; 32];
@@ -92,4 +93,29 @@ async fn the_table_is_bounded_by_max_keys() {
     let fourth = AffinityTable::lookup(&table, &key(4)).await.expect("ok");
     assert_eq!(first, None, "the LRU evicted the oldest caller");
     assert_eq!(fourth, Some(member("m")));
+}
+
+#[test]
+fn an_explicit_sticky_value_wins_over_the_identity() {
+    let mut ctx = HttpContext::default();
+    ctx.set_identity(crate::context::Identity::new("subject-1", "jwt"));
+    ctx.set_route_id_for_test("route-a");
+
+    let keyed = sticky_key(&ctx, Some("session-a"));
+    let other = sticky_key(&ctx, Some("session-b"));
+    let identity_keyed = sticky_key(&ctx, None);
+
+    assert_ne!(
+        keyed, other,
+        "different session values are different callers"
+    );
+    assert_ne!(
+        keyed, identity_keyed,
+        "a header value keys in its own domain, never onto the identity-keyed one"
+    );
+    assert_eq!(
+        sticky_key(&ctx, Some("")),
+        identity_keyed,
+        "an empty header value is no value: the ordinary precedence applies"
+    );
 }

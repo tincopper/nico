@@ -109,6 +109,21 @@ async fn route_request(session: &mut Session, ctx: &mut HttpContext, state: &Htt
         return Verdict::Refuse(HttpError::RouteNotFound);
     };
     ctx.bind_route(matched);
+    // A pool with an explicit session header keys its bindings on the value that request carried:
+    // capture it while the route is bound and the header the route named is known. The capture is
+    // a fact of the request head, read once; the sticky-key derivation reads it later, at selection.
+    if let Some(header_name) = state
+        .selection()
+        .route_pool(matched.id())
+        .and_then(|pool| pool.sticky_header())
+        && let Some(value) = session
+            .req_header()
+            .headers
+            .get(header_name)
+            .and_then(|value| value.to_str().ok())
+    {
+        ctx.capture_sticky_value(Some(value));
+    }
     match state::llm_for_route(state, matched) {
         Ok(Some(front_end)) => ctx.set_llm(front_end),
         Ok(None) => {}

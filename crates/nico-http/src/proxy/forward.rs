@@ -282,7 +282,7 @@ async fn select_member(ctx: &mut HttpContext) -> Result<Selected, HttpError> {
     if tried.is_empty()
         && sticky_enabled
         && let Some(table) = ctx.affinity_table()
-        && let Some(key) = crate::affinity::sticky_key(ctx)
+        && let Some(key) = crate::affinity::sticky_key(ctx, ctx.sticky_value())
     {
         let bound = table.lookup(&key).await;
         match bound {
@@ -343,7 +343,7 @@ async fn select_member(ctx: &mut HttpContext) -> Result<Selected, HttpError> {
     if let Some(slot) = sticky_lookup
         && slot.is_none()
         && let Some(table) = ctx.affinity_table()
-        && let Some(key) = crate::affinity::sticky_key(ctx)
+        && let Some(key) = crate::affinity::sticky_key(ctx, ctx.sticky_value())
     {
         let bound = crate::affinity::BoundMember {
             name: Arc::clone(member.name_handle()),
