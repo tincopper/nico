@@ -532,11 +532,16 @@ plugins:
 | 字段 | 说明 |
 |---|---|
 | `name` | 实例名，路由/日志/审计引用它 |
-| `kind` | `jwt` / `api_key` / `rate_limit` 之一 |
+| `kind` | `jwt` / `api_key` / `rate_limit` / `mtls` 之一 |
 | `enabled` | 默认 `true`；`false` 表示声明保留但停止编译/运行 |
 | `buffers_body` | 请求侧“整体缓冲”模式：数据平面扣住所有 chunk，把完整 body 交给 `on_request_body`，再转发插件返回的内容 |
 | `error_response` | 可选，覆盖拒绝时的 `status` / `content_type` / `body`（`code` 不可覆盖） |
 | `config` | 该 kind 自己的配置，发布时解析 |
+
+`kind: mtls` 是**授权**插件：读取入站 mTLS 握手建立的客户端证书指纹（`authn=mtls` 身份），
+按 `config.fingerprints` 白名单准入——名单内的连接放行，链验证通过但不在名单的连接 `403
+forbidden`，未出示证书的连接 `401 auth_missing`。须与 listener 的 `tls.client_ca_file` 成对使用；
+指纹即请求日志 `authn.subject` 携带的小写 SHA-256 hex。
 
 > `buffers_body: true` 会让该路由整体缓冲请求体：请求头照常先发，但上游在客户端最后一个字节
 > 到达前收不到 body，因此它的延迟包含整个上传；内存为 `request.max_body_bytes` × 并发缓冲上传数，

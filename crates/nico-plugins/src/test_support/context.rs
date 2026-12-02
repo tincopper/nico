@@ -21,6 +21,7 @@ pub(crate) struct TestContext {
     route: Option<String>,
     headers: Vec<(String, String)>,
     identity: Option<String>,
+    authn_source: Option<String>,
     tenant: Option<String>,
     ip_hash: Option<u64>,
     log_lines: usize,
@@ -35,6 +36,7 @@ impl TestContext {
             route: None,
             headers: Vec::new(),
             identity: None,
+            authn_source: None,
             tenant: None,
             ip_hash: None,
             log_lines: 0,
@@ -76,6 +78,11 @@ impl TestContext {
             .iter()
             .find(|(found, _value)| found.eq_ignore_ascii_case(name))
             .map(|(_name, value)| value.clone())
+    }
+    /// Writes the authenticating instance directly, for tests that stage an identity the
+    /// connection layer established.
+    pub(crate) fn set_authn_source_for_test(&mut self, source: Option<&str>) {
+        self.authn_source = source.map(str::to_owned);
     }
 }
 
@@ -223,6 +230,10 @@ impl PluginContext for TestContext {
 
     fn identity(&self) -> Option<&str> {
         self.identity.as_deref()
+    }
+
+    fn authn_source(&self) -> Option<&str> {
+        self.authn_source.as_deref()
     }
 
     fn tenant(&self) -> Option<&str> {

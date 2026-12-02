@@ -32,6 +32,12 @@ use crate::PluginError;
 
 /// Stable code of a request that presented no credential.
 const AUTH_MISSING_CODE: &str = "auth_missing";
+
+/// The code a proven-but-declined caller is answered with.
+const FORBIDDEN_CODE: &str = "forbidden";
+
+/// The message a proven-but-declined caller is answered with.
+const FORBIDDEN_MESSAGE: &str = "the caller is not admitted";
 /// Caller-safe message of a request that presented no credential.
 const AUTH_MISSING_MESSAGE: &str = "no credential was presented";
 /// Stable code of a credential that was presented and refused.
@@ -48,6 +54,10 @@ const RATE_LIMITED_MESSAGE: &str = "the request rate exceeds the limit for this 
 
 /// Status a rejection defaults to when the entry configures none.
 const UNAUTHORIZED: u16 = 401;
+
+/// The refusal for a caller who proved itself and was declined: an authorization decision, not an
+/// authentication gap, so the answer carries no `www-authenticate` challenge.
+const FORBIDDEN: u16 = 403;
 /// Status a rate limit defaults to when the entry configures none.
 const TOO_MANY_REQUESTS: u16 = 429;
 /// The challenge a 401 answers with: how to authenticate, per RFC 6750.
@@ -117,6 +127,28 @@ pub(crate) fn auth(
         missing: Arc::new(missing),
         invalid: Arc::new(invalid),
     })
+}
+
+/// Compiles the refusal of an authorization plugin: the caller proved itself and the deployment
+/// declined it.
+///
+/// # Errors
+/// The same failures as [`auth`], minus the challenge: a proven caller needs no hint about how to
+/// authenticate, only the statement that this deployment does not admit it.
+pub(crate) fn forbidden(
+    plugin: &str,
+    response: Option<&ErrorResponse>,
+) -> Result<Arc<Rejection>, PluginError> {
+    compile(
+        plugin,
+        FORBIDDEN_CODE,
+        FORBIDDEN_MESSAGE,
+        FORBIDDEN,
+        ErrorCategory::Client,
+        None,
+        response,
+    )
+    .map(Arc::new)
 }
 
 /// Compiles the refusal of a rate-limit plugin.

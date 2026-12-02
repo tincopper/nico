@@ -27,6 +27,15 @@ impl Plugin {
         ))
     }
 
+    /// An `mtls` entry admitting the fingerprints the scenario names.
+    pub(crate) fn mtls(name: &str, fingerprints: &[&str]) -> Self {
+        let list = fingerprints
+            .iter()
+            .map(|fingerprint| format!("        - {fingerprint}\n"))
+            .collect::<String>();
+        Self::new(name, "mtls").fields(&format!("      fingerprints:\n{list}"))
+    }
+
     /// An `api_key` entry: one accepted key, named `partner`, in the default `authorization` header.
     pub(crate) fn api_key(name: &str, secret_ref: &str) -> Self {
         Self::new(name, "api_key").fields(&format!(

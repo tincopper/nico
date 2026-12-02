@@ -42,6 +42,7 @@
 mod api_key;
 mod compile;
 mod jwt;
+mod mtls;
 mod rate_limit;
 mod rejection;
 mod spec;
@@ -65,10 +66,11 @@ use serde::de::DeserializeOwned;
 #[must_use]
 pub fn builtin_registry() -> PluginRegistry {
     let mut registry = PluginRegistry::new();
-    let factories: [Arc<dyn PluginFactory>; 3] = [
+    let factories: [Arc<dyn PluginFactory>; 4] = [
         Arc::new(jwt::JwtFactory),
         Arc::new(api_key::ApiKeyFactory),
         Arc::new(rate_limit::RateLimitFactory::new()),
+        Arc::new(mtls::MtlsFactory),
     ];
     for factory in factories {
         if let Err(error) = registry.register(factory) {

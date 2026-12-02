@@ -238,6 +238,10 @@ impl PluginContext for ContextState<'_> {
         self.http.identity().map(Identity::subject)
     }
 
+    fn authn_source(&self) -> Option<&str> {
+        self.http.identity().map(Identity::source)
+    }
+
     fn tenant(&self) -> Option<&str> {
         self.http.identity().and_then(Identity::tenant)
     }

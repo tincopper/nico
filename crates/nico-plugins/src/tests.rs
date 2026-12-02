@@ -152,11 +152,12 @@ mod kinds {
     fn every_built_in_kind_is_registered_with_its_ordering_class() {
         let registry = builtin_registry();
 
-        assert_eq!(registry.len(), 3, "the three built-in kinds");
+        assert_eq!(registry.len(), 4, "the built-in kinds");
         for (kind, phase) in [
             ("jwt", PluginPhase::Authenticate),
             ("api_key", PluginPhase::Authenticate),
             ("rate_limit", PluginPhase::Limit),
+            ("mtls", PluginPhase::Authenticate),
         ] {
             let factory = registry
                 .factory(kind)

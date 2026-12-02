@@ -304,3 +304,93 @@ async fn a_revoked_client_certificate_is_refused_at_the_handshake() {
 
     let _code = server.cancel_and_join().await;
 }
+
+/// Admission over the identity the handshake established: the route runs the `mtls` plugin with an
+/// allowlist naming the `client-valid` fixture, so a caller who proved that certificate is served,
+/// and a caller whose (valid-chain) certificate is not on the list is declined with `403`.
+#[tokio::test(flavor = "current_thread")]
+async fn the_mtls_plugin_admits_only_the_listed_fingerprint() {
+    let directory = tempfile::TempDir::new().expect("temporary directory");
+    let port = free_port();
+    write_bootstrap_tls_mtls(
+        directory.path(),
+        port,
+        &fixture("localhost.pem"),
+        &fixture("localhost.key"),
+        &fixture("test-root.pem"),
+    );
+
+    let upstream = MockUpstream::start(Reply::Body {
+        body: b"api".to_vec(),
+        chunk: usize::MAX,
+    })
+    .await;
+    let valid_fingerprint = std::fs::read(fixture("client-valid.pem"))
+        .map(|pem| {
+            use sha2::{Digest as _, Sha256};
+            use tokio_rustls::rustls::pki_types::pem::PemObject;
+            let der = tokio_rustls::rustls::pki_types::CertificateDer::pem_slice_iter(&pem)
+                .next()
+                .expect("the certificate holds one section")
+                .expect("the certificate parses");
+            let digest: [u8; 32] = Sha256::digest(der.as_ref()).into();
+            digest
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        })
+        .expect("the fixture certificate reads");
+    let document = Resources::new()
+        .plugin(support::http::resources::Plugin::mtls(
+            "cert-admission",
+            &[&valid_fingerprint],
+        ))
+        .upstream("api", upstream.address())
+        .route(Route::new("api", "/api/", "api").plugins(&["cert-admission"]))
+        .render();
+    let source = TestSource::with_document(&document);
+    let server = RunningServer::start(directory.path(), source).await;
+
+    // Admitted: the caller proved the certificate the allowlist names.
+    let mut admitted = TlsClient::connect_with_client_cert(
+        server.address(),
+        "localhost",
+        &fixture("test-root.pem"),
+        &[&b"http/1.1"[..]],
+        Some((&fixture("client-valid.pem"), &fixture("client-valid.key"))),
+    )
+    .await
+    .expect("the listed certificate completes the handshake");
+    let response = admitted
+        .get("/api/items", "localhost")
+        .await
+        .expect("the admitted connection carries a request");
+    assert!(
+        response.starts_with(b"HTTP/1.1 200"),
+        "the route answers over the admitted connection: {:?}",
+        String::from_utf8_lossy(&response[..response.len().min(200)])
+    );
+
+    // Declined: this caller's chain verifies, but its fingerprint is not on the list — an
+    // authorization decision, answered `403` rather than a handshake refusal.
+    let mut declined = TlsClient::connect_with_client_cert(
+        server.address(),
+        "localhost",
+        &fixture("test-root.pem"),
+        &[&b"http/1.1"[..]],
+        Some((&fixture("client.pem"), &fixture("client.key"))),
+    )
+    .await
+    .expect("the unlisted (but chain-valid) certificate completes the handshake");
+    let response = declined
+        .get("/api/items", "localhost")
+        .await
+        .expect("the declined connection carries a request");
+    assert!(
+        response.starts_with(b"HTTP/1.1 403"),
+        "an unlisted caller is declined, got: {:?}",
+        String::from_utf8_lossy(&response[..response.len().min(200)])
+    );
+
+    let _code = server.cancel_and_join().await;
+}

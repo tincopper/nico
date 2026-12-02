@@ -457,6 +457,15 @@ pub trait PluginContext: Send {
     /// `None` means "not authenticated", which is different from "authenticated as nobody".
     fn identity(&self) -> Option<&str>;
 
+    /// Returns the instance that authenticated this request, when one did.
+    ///
+    /// The same `source` the request log's `authn` field carries: a plugin can tell an
+    /// identity the connection layer established (a mutual-TLS certificate) from one an
+    /// earlier plugin established, without guessing from the subject's shape.
+    fn authn_source(&self) -> Option<&str> {
+        None
+    }
+
     /// Returns the tenant quota grouping identifier, when an authenticator established one.
     fn tenant(&self) -> Option<&str> {
         None
