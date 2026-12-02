@@ -14,6 +14,7 @@ use std::net::SocketAddr;
 use support::http::{
     RunningServer,
     client::{Request, exchange},
+    fixture_ca,
     resources::{Resources, Route},
     source::TestSource,
     upstream::{MockUpstream, Reply},
@@ -44,6 +45,9 @@ config_source:
   max_wait_ms: 0
   cache_dir: {cache}
   allow_bootstrap_cache: false
+proxy:
+  tls:
+    ca_file: \"{ca}\"
 runtime:
   threads: 1
   grace_period_ms: 1
@@ -55,6 +59,7 @@ http:
 ",
         document = directory.join("resources.yaml").display(),
         cache = directory.join("cache").display(),
+        ca = fixture_ca().display(),
         port = crate::support::http::free_port(),
     )
 }

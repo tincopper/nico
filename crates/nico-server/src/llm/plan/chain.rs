@@ -158,11 +158,17 @@ fn ensure_uniform_allowlist(route: &Route, members: &[ChainMember]) -> Result<()
 fn build_pool_picker(strategy: PoolStrategy) -> Arc<dyn nico_llm::route::select::Picker> {
     match strategy {
         PoolStrategy::WeightedRandom => {
-            // Seeded from the process start: the draw only has to differ between requests, and a
-            // fixed seed would make every process start with the same sequence.
-            let seed = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |elapsed| elapsed.subsec_nanos().into());
+            // Seeded from the process start *and* the process id: the nanos alone repeat across
+            // processes started together (a parallel test suite), which would make both draw the
+            // same sequence. The mix mirrors the data plane's own picker seed.
+            let seed = {
+                let nanos = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |elapsed| elapsed.subsec_nanos().into());
+                let pid = u64::from(std::process::id());
+                let mixed = nanos ^ pid.rotate_left(32);
+                mixed ^ (mixed >> 31)
+            };
             Arc::new(nico_llm::route::select::WeightedRandom::new(Arc::new(
                 nico_llm::route::select::Random::new(seed),
             )))

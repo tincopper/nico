@@ -32,7 +32,7 @@
 //!   source the process will actually use when it is assembled ([`ensure_usable`]) — and it covers
 //!   both halves of the connector's own load: at least one entry, and every entry loadable.
 
-use std::{fs, io, path::PathBuf};
+use std::{fs, io, path::PathBuf, sync::OnceLock};
 
 use rustls::{RootCertStore, pki_types::CertificateDer};
 
@@ -71,6 +71,7 @@ pub use policy::{BundleError, TlsPolicy, validate_bundle};
 pub fn ensure_usable(policy: &TlsPolicy) -> Result<(), TrustRootsError> {
     match policy.root_source() {
         RootSource::Platform => {
+            warm_platform_store();
             // The same call Pingora makes, from the same crate: it honours `SSL_CERT_FILE` and
             // `SSL_CERT_DIR`, so a deployment mechanism cannot make the probe and the connector
             // disagree about which store they mean.
@@ -86,6 +87,22 @@ pub fn ensure_usable(policy: &TlsPolicy) -> Result<(), TrustRootsError> {
             validate_bundle(&bytes).map_err(TrustRootsError::Bundle)
         }
     }
+}
+
+/// Serialises the process's first read of the platform trust store.
+///
+/// On macOS that read walks the login keychain through the Security framework, whose
+/// trust-settings singleton initialises under a dispatch-once that **deadlocks** when two threads
+/// race it (`SecTrustSettingsCopyCertificates` → `_dispatch_once_callout` → CFPreferences, observed
+/// as a permanently wedged `copy_certificates_from_keychain` queue). A test process that starts two
+/// servers in parallel — the ordinary shape of a suite run — hit exactly that, and the wedge took
+/// the servers' startup threads with it. One barrier makes the first read single-threaded; every
+/// later read is a plain map over a warm cache.
+fn warm_platform_store() {
+    static WARMED: OnceLock<()> = OnceLock::new();
+    let _ = WARMED.get_or_init(|| {
+        let _ = rustls_native_certs::load_native_certs();
+    });
 }
 
 /// Refuses a platform store that holds no certificate, or one the client cannot load.

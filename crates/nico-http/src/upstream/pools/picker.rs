@@ -33,12 +33,12 @@ pub(super) fn build(strategy: Strategy) -> Arc<dyn Picker> {
 pub(super) fn build_route_pool_picker(strategy: PoolStrategy) -> Arc<dyn Picker> {
     match strategy {
         PoolStrategy::WeightedRandom => {
-            // Seeded from the process start, the way the provider pool's draw is: the draw only has
-            // to differ between requests, and a fixed seed would make every process start with the
-            // same sequence.
-            let seed = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |elapsed| elapsed.subsec_nanos().into());
+            // Seeded from the process start *and* the process id. The nanos alone are a poor seed:
+            // two processes started within the same wall-clock nanosecond — the ordinary shape of
+            // a parallel test suite — would draw the same sequence, and a distribution assertion
+            // over 40 equal-weight draws would then observe one member forever. The id separates
+            // concurrent processes; the nanos keep successive publications of one process apart.
+            let seed = process_seed();
             Arc::new(nico_lb::WeightedRandom::new(Arc::new(
                 nico_lb::Random::new(seed),
             )))
@@ -46,6 +46,20 @@ pub(super) fn build_route_pool_picker(strategy: PoolStrategy) -> Arc<dyn Picker>
         PoolStrategy::RoundRobin => Arc::new(RoundRobin::default()),
         PoolStrategy::IpHash => Arc::new(nico_lb::IpHash::default()),
     }
+}
+
+/// Mixes the wall clock and the process id into one draw seed.
+///
+/// Either alone is too narrow: the nanos repeat across processes started together, and the id alone
+/// would give every publication of a long-lived process the same sequence. The mix is the cheap
+/// SplitMix64 finaliser the random source itself uses, so the seed space stays uniform.
+fn process_seed() -> u64 {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.subsec_nanos().into());
+    let pid = u64::from(std::process::id());
+    let mixed = nanos ^ pid.rotate_left(32);
+    mixed ^ (mixed >> 31)
 }
 
 #[cfg(test)]
