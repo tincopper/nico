@@ -45,7 +45,7 @@ impl PoolMember {
         Self { name, weight }
     }
 
-    /// Returns the name of the [`Provider`](super::Provider) this member serves from.
+    /// Returns the name of the [`Provider`](crate::config::Provider) this member serves from.
     #[must_use]
     pub fn name(&self) -> &str {
         &self.name
@@ -142,7 +142,7 @@ impl UpstreamPoolMember {
         Self { upstream, weight }
     }
 
-    /// Returns the name of the [`Upstream`](super::Upstream) this member forwards to.
+    /// Returns the name of the [`Upstream`](crate::config::Upstream) this member forwards to.
     #[must_use]
     pub fn upstream(&self) -> &str {
         &self.upstream

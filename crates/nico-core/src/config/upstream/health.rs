@@ -60,7 +60,7 @@ impl Default for ExpectedStatus {
 
 /// The active health check one upstream's members are probed with.
 ///
-/// The parameters belong to the **upstream**, exactly like [`Ejection`]: how a fleet is checked is
+/// The parameters belong to the **upstream**, exactly like [`Ejection`](crate::config::Ejection): how a fleet is checked is
 /// a property of the fleet, not of one machine. A member is probed every `interval_ms` (or
 /// `no_traffic_interval_ms` while its upstream has seen no real traffic); `unhealthy_threshold`
 /// consecutive failed checks mark it unhealthy and take it out of rotation, `healthy_threshold`
