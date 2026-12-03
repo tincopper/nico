@@ -64,7 +64,8 @@ impl CertReloader {
     ///
     /// The identities' files were already read and paired when the listener was built, so the
     /// initial digest is primed from those same bytes the caller passes in — one digest over the
-    /// default pair's bytes followed by each override's, in [`InboundTls::all_identities`] order.
+    /// default pair's bytes followed by each override's, in the same order a watch pass reads
+    /// them (default first, then overrides in declaration order).
     #[must_use]
     pub fn new(
         identity: InboundTls,
