@@ -170,6 +170,6 @@ pub use upstream::{
     pools::SelectionTable,
     tls::{
         BundleError, CertMaterialError, ClientCertMaterial, TlsPolicy, TrustRootsError,
-        ensure_usable, validate_bundle,
+        ensure_usable, platform_bundle, validate_bundle,
     },
 };

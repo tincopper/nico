@@ -107,12 +107,34 @@ pub(super) fn connect_on_its_own_runtime(
 /// Returns [`SourceBuildError::Setting`] under `config_source.tls.*` when a named file cannot be
 /// read, is no longer a trust bundle, or no longer pairs the certificate with its key.
 fn tls_options(tls: &EtcdTls) -> Result<EtcdTlsOptions, SourceBuildError> {
-    let ca_pem = read_file(tls.ca_file(), CA_FILE)?;
-    // The same check the bootstrap ran, on the bytes the client will actually use: a file swapped
-    // between the two reads must fail here, where the field name is known.
-    validate_bundle(&ca_pem)
-        .map_err(|error| setting(CA_FILE, format!("is not a usable trust bundle: {error}")))?;
-    let mut options = EtcdTlsOptions::new(ca_pem);
+    // The trust root the client verifies against: the bundle the document named, or — when it did
+    // not — the platform store, read here once. The anchors are handed to tonic directly, so the
+    // client never grows a second copy of the store nor a second opinion about what is trusted.
+    let mut options = match tls.ca_file() {
+        Some(ca_file) => {
+            let ca_pem = read_file(ca_file, CA_FILE)?;
+            // The same check the bootstrap ran, on the bytes the client will actually use: a file
+            // swapped between the two reads must fail here, where the field name is known.
+            validate_bundle(&ca_pem).map_err(|error| {
+                setting(CA_FILE, format!("is not a usable trust bundle: {error}"))
+            })?;
+            EtcdTlsOptions::new(ca_pem)
+        }
+        None => {
+            let bundle = nico_http::platform_bundle().map_err(|error| {
+                setting(
+                    CA_FILE,
+                    format!("the platform trust store cannot be materialised: {error}"),
+                )
+            })?;
+            // The platform store is the host's own judgement about who is trusted; the client
+            // verifies etcd exactly as it would verify any other peer against it.
+            validate_bundle(&bundle).map_err(|error| {
+                setting(CA_FILE, format!("is not a usable trust bundle: {error}"))
+            })?;
+            EtcdTlsOptions::new(bundle)
+        }
+    };
 
     if let Some((cert_file, key_file)) = tls.identity() {
         let certificate = read_file(cert_file, CERT_FILE)?;

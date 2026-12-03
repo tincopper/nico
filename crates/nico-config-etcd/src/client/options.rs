@@ -31,6 +31,9 @@ pub struct EtcdTlsOptions {
 
 impl EtcdTlsOptions {
     /// Builds the options from the certificate authority bundle's PEM bytes.
+    ///
+    /// The bytes are the complete trust root, whatever produced them: a bundle the document named,
+    /// or a bundle assembled from the host's own store by the caller that knows the difference.
     #[must_use]
     pub fn new(ca_pem: impl Into<Vec<u8>>) -> Self {
         Self {

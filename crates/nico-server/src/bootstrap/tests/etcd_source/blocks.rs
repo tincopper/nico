@@ -29,7 +29,7 @@ fn a_tls_block_with_an_identity_and_credentials_is_accepted() {
         panic!("the document selects the etcd source");
     };
     let tls = tls.as_ref().expect("the `tls` block is carried");
-    assert_eq!(tls.ca_file(), Path::new(&files.path("ca.pem")));
+    assert_eq!(tls.ca_file(), Some(Path::new(&files.path("ca.pem"))));
     let (cert_file, key_file) = tls.identity().expect("the identity is carried");
     assert_eq!(cert_file, Path::new(&files.path("client.pem")));
     assert_eq!(key_file, Path::new(&files.path("client.key")));
@@ -44,18 +44,27 @@ fn a_tls_block_with_an_identity_and_credentials_is_accepted() {
 }
 
 #[test]
-fn a_tls_block_without_a_ca_file_is_refused() {
-    let reason = refused(
-        &etcd_body(
-            "    - https://127.0.0.1:2379",
-            "nico/config",
-            "  tls:\n    domain_name: localhost\n",
-        ),
-        "config_source.tls.ca_file",
+fn a_tls_block_without_a_ca_file_names_the_platform_store() {
+    // The omitted `ca_file` is the platform store, the same default an omitted `proxy` section
+    // gives the data plane: the document is accepted, and the identity reaches the settings.
+    let body = etcd_body(
+        "    - https://127.0.0.1:2379",
+        "nico/config",
+        "  tls:\n    domain_name: localhost\n",
+    );
+    let document = load_document(&body).expect("the platform store is a stated trust root");
+
+    let crate::bootstrap::SourceSelection::Etcd { tls, .. } = document.source() else {
+        panic!("the document selects the etcd source");
+    };
+    let tls = tls.as_ref().expect("the tls block is present");
+    assert!(
+        tls.ca_file().is_none(),
+        "no bundle was named, so the platform store is the fact carried"
     );
     assert!(
-        reason.contains("platform store"),
-        "the reason must say the host's store is not the answer, got {reason:?}"
+        tls.domain_name() == Some("localhost"),
+        "the rest of the block survives unchanged"
     );
 }
 

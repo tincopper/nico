@@ -273,8 +273,9 @@ config_source:
 - 传输方式在启动期定型：`https://` 端点**必须**配 `tls` 块，`tls` 块**只能**配 `https://` 端点，
   一份列表不能混用两种 scheme —— 猜 scheme 要么把配置文档明文送上网，要么连不上。不带 `tls` 时
   `http://` 与裸 `host:port` 照旧可用。
-- 信任根**只来自 `ca_file`**，平台证书库不参与：信任根是启动事实，不是「跑在哪台机器上」的推断。
-  换 CA 或换客户端证书需要重启，客户端证书不做热加载。
+- 信任根两种来源二选一：写 `ca_file` 即完整替换平台证书库；**省略 `ca_file` 即按平台证书库**
+  校验 etcd（平台证书在构建 source 时读一次并转成 PEM bundle，读不到或为空都是点名
+  `config_source.tls.ca_file` 的启动错误）。换 CA 或换客户端证书需要重启，客户端证书不做热加载。
 - 三个文件在校验期读一次、在构建 source 时再读一次：读不到、不是证书集合、证书与私钥不配对，
   都是点名 `config_source.tls.*` 的启动错误（两次读取之间被换掉也算）。
 - `password_ref` 只写引用，值在构建 source 时读一次；`file:` 逐字节读，`echo` 留下的换行同样是
@@ -1010,10 +1011,12 @@ scripts/gates/       git hook 背后的检查
   一份完整文档（inclusive 起点、compaction/fragment 折叠 resync、auth 失败与 key 删除都是
   Unavailable 而非空配置）；真实 client 用 `etcd-client` crate 实现，在进程内 etcd v3 mock
   server（官方 rpc.proto 协议替身）上端到端验证，TLS 连接与用户名/密码认证也在覆盖范围内。
-  etcd 已支持 `tls`（含可选客户端证书）与 `auth`（用户名 + `env:`/`file:` 口令引用），见上面的
-  `config_source：etcd` 一节；仍**未**支持的是：平台证书库回退、逐端点的证书校验名、token/OIDC
-  等用户名密码之外的鉴权、以及配置文件热加载。tonic/hyper 栈由 feature 门控：产品二进制（默认与
-  `traffic` 角色）不链接，测试构建经 dev-dependencies 使用协议替身。
+  etcd 已支持 `tls`（含可选客户端证书与**平台证书库回退**：`tls` 块省略 `ca_file` 时按主机自身
+  的信任库校验 etcd，与省略 `proxy` 段给数据面的默认一致）与 `auth`（用户名 + `env:`/`file:`
+  口令引用），见上面的 `config_source：etcd` 一节；仍**未**支持的是：逐端点的证书校验名
+  （etcd-client 0.14 的 TLS 配置是 client 级，无法逐端点）、token/OIDC 等用户名密码之外的鉴权
+  （etcd-client 0.14 无静态凭据注入 API）、以及配置文件热加载。tonic/hyper 栈由 feature 门控：
+  产品二进制（默认与 `traffic` 角色）不链接，测试构建经 dev-dependencies 使用协议替身。
 - **路由匹配**：线性扫描，无编译索引；`path_prefix` 是字节前缀，不做路径归一化。upstream 路由可用
   `rewrite_prefix`（字面前缀交换，query 逐字节保留）与 `retry_budget`（同请求 failover，逐成员健康，
   5xx 透传不重试）；`http.trusted_proxies` 声明受信代理后，限流与 ip_hash 按推导的真实客户端地址键控。

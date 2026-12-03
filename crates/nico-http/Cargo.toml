@@ -39,6 +39,7 @@ sha2.workspace = true
 rustls.workspace = true
 # The platform trust store, read at startup by the same call Pingora's connector makes. A machine
 # where it cannot be read is refused before the service is built, instead of panicking inside it.
+base64.workspace = true
 rustls-native-certs.workspace = true
 rustls-pemfile.workspace = true
 thiserror.workspace = true

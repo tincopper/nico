@@ -78,7 +78,7 @@ async fn an_identity_from_another_source_is_refused_missing() {
 
 #[test]
 fn an_uppercase_fingerprint_is_refused_at_compile() {
-    let error = super::check_fingerprint("mtls-entry", &FINGERPRINT.to_ascii_uppercase())
+    let error = super::plugin::check_fingerprint("mtls-entry", &FINGERPRINT.to_ascii_uppercase())
         .expect_err("an uppercase entry could never match");
     assert!(
         error.to_string().contains("lowercase hex"),
@@ -88,14 +88,14 @@ fn an_uppercase_fingerprint_is_refused_at_compile() {
 
 #[test]
 fn a_wrong_length_fingerprint_is_refused_at_compile() {
-    let error = super::check_fingerprint("mtls-entry", "abcd")
+    let error = super::plugin::check_fingerprint("mtls-entry", "abcd")
         .expect_err("a short entry could never name a certificate");
     assert!(error.to_string().contains("64 characters"), "{error}");
 }
 
 #[test]
 fn an_empty_allowlist_is_refused_at_compile() {
-    let error = super::compile_fingerprints("mtls-entry", &[])
+    let error = super::plugin::compile_fingerprints("mtls-entry", &[])
         .expect_err("an empty allowlist admits nobody");
     assert!(
         error.to_string().contains("at least one certificate"),

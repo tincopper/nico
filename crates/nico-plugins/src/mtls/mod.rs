@@ -9,4 +9,4 @@ pub(crate) mod plugin;
 mod tests;
 
 pub(crate) use factory::MtlsFactory;
-pub(crate) use plugin::{MtlsPlugin, check_fingerprint, compile_fingerprints};
+pub(crate) use plugin::{MtlsPlugin, compile_fingerprints};

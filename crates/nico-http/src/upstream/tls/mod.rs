@@ -45,6 +45,47 @@ pub use cert::{CertMaterialError, ClientCertMaterial};
 pub(crate) use policy::RootSource;
 pub use policy::{BundleError, TlsPolicy, validate_bundle};
 
+/// Encodes the host's own trust store as one PEM bundle.
+///
+/// The etcd configuration source takes a bundle of PEM bytes and nothing else; a deployment that
+/// omits `ca_file` names the platform store, and this function materialises it — read once,
+/// encoded once — so the client sees a bundle like any other. Every certificate the platform
+/// trusts is included: the verification against etcd is the caller's statement about that host.
+///
+/// # Panics
+/// Never: the base64 encoder's output is ASCII by construction, so the per-line `expect` cannot
+/// fire.
+///
+/// # Errors
+/// Returns the reader's error when the platform store cannot be read; returns a distinguished
+/// error when the store reads as nothing, which is a misconfigured host rather than an empty
+/// opinion.
+pub fn platform_bundle() -> Result<Vec<u8>, std::io::Error> {
+    use base64::Engine as _;
+
+    const BEGIN: &str = "-----BEGIN CERTIFICATE-----\n";
+    const END: &str = "-----END CERTIFICATE-----\n";
+
+    let certificates = rustls_native_certs::load_native_certs()?;
+    let mut bundle = String::new();
+    for certificate in &certificates {
+        bundle.push_str(BEGIN);
+        let encoded = base64::engine::general_purpose::STANDARD.encode(certificate.as_ref());
+        let body = String::from_utf8_lossy(encoded.as_bytes());
+        for chunk in body.as_bytes().chunks(64) {
+            bundle.push_str(std::str::from_utf8(chunk).unwrap_or_default());
+            bundle.push('\n');
+        }
+        bundle.push_str(END);
+    }
+    if certificates.is_empty() {
+        return Err(std::io::Error::other(
+            "the platform certificate store holds nothing this process can anchor",
+        ));
+    }
+    Ok(bundle.into_bytes())
+}
+
 /// Proves that the trust roots `policy` names can actually be read, right before they are used.
 ///
 /// Pingora reads its roots while building the client connector, and a failure there is

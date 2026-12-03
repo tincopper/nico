@@ -64,7 +64,7 @@ impl PemFiles {
 /// A `tls` block naming `files`' trust root and identity.
 fn tls(files: &PemFiles) -> EtcdTls {
     EtcdTls::new(
-        files.path("ca.pem"),
+        Some(files.path("ca.pem")),
         Some((files.path("client.pem"), files.path("client.key"))),
         None,
     )
@@ -100,7 +100,7 @@ fn refused(result: Result<EtcdConnectOptions, SourceBuildError>, field: &str) ->
 #[test]
 fn a_ca_file_that_vanished_after_the_check_names_its_field() {
     let files = PemFiles::new();
-    let missing = EtcdTls::new(files.path("absent.pem"), None, None);
+    let missing = EtcdTls::new(Some(files.path("absent.pem")), None, None);
 
     refused(connect_options(Some(&missing), None), CA_FILE);
 }
@@ -233,7 +233,7 @@ fn a_password_written_as_a_value_is_refused_rather_than_guessed() {
 fn a_complete_block_becomes_connection_options() {
     let files = PemFiles::new();
     let tls = EtcdTls::new(
-        files.path("ca.pem"),
+        Some(files.path("ca.pem")),
         Some((files.path("client.pem"), files.path("client.key"))),
         Some("localhost".to_owned()),
     );

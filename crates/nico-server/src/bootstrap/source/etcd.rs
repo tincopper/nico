@@ -117,15 +117,15 @@ pub(super) fn resolve(raw: RawEtcdSource) -> Result<(SourceSelection, usize), Bo
 /// only way to read one is an accessor.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EtcdTls {
-    ca_file: PathBuf,
+    ca_file: Option<PathBuf>,
     identity: Option<(PathBuf, PathBuf)>,
     domain_name: Option<String>,
 }
 
 impl EtcdTls {
-    /// Builds the block from the paths an operator wrote.
+    /// Builds the block from the paths an operator wrote; `ca_file` absent is the platform store.
     pub(crate) const fn new(
-        ca_file: PathBuf,
+        ca_file: Option<PathBuf>,
         identity: Option<(PathBuf, PathBuf)>,
         domain_name: Option<String>,
     ) -> Self {
@@ -136,9 +136,12 @@ impl EtcdTls {
         }
     }
 
-    /// Returns the trust root every endpoint is verified against.
-    pub(crate) fn ca_file(&self) -> &Path {
-        &self.ca_file
+    /// Returns the trust root every endpoint is verified against, when the document named one.
+    ///
+    /// `None` is the platform store: the client verifies against whatever the host trusts, the
+    /// same default an omitted `proxy` section gives the data plane.
+    pub(crate) fn ca_file(&self) -> Option<&Path> {
+        self.ca_file.as_deref()
     }
 
     /// Returns the client identity as a `(certificate chain, private key)` pair.
@@ -194,24 +197,26 @@ impl RawTls {
     /// named file cannot be read or is not the PEM it claims to be. Neither a certificate nor a key
     /// byte reaches the message.
     fn resolve(&self) -> Result<EtcdTls, BootstrapError> {
-        let Some(ca_file) = written(&self.ca_file) else {
-            return Err(refuse(
-                TLS,
-                "ca_file",
-                "is required when the `tls` block is present; etcd's trust root is never taken \
-                 from the platform store",
-            ));
+        // The trust root is stated or the platform store is named: a `tls` block that omits
+        // `ca_file` says "verify against the platform store", the same default an omitted `proxy`
+        // section gives the data plane. The two defaults cannot disagree within one client, so
+        // `EtcdTls` carries the absence as a fact instead of a path nobody wrote.
+        let ca_file = match written(&self.ca_file) {
+            Some(ca_file) => {
+                let bytes = read(&ca_file, TLS, "ca_file")?;
+                // The refusals are the data plane's own wording: it is the crate that knows which
+                // parse the TLS client performs, and its message names what to fix.
+                validate_bundle(&bytes).map_err(|error| {
+                    refuse(
+                        TLS,
+                        "ca_file",
+                        format!("is not a usable trust bundle: {error}"),
+                    )
+                })?;
+                Some(ca_file)
+            }
+            None => None,
         };
-        let bytes = read(&ca_file, TLS, "ca_file")?;
-        // The refusals are the data plane's own wording: it is the crate that knows which parse the
-        // TLS client performs, and its message names what to fix.
-        validate_bundle(&bytes).map_err(|error| {
-            refuse(
-                TLS,
-                "ca_file",
-                format!("is not a usable trust bundle: {error}"),
-            )
-        })?;
 
         let cert_file = written(&self.cert_file);
         let key_file = written(&self.key_file);
